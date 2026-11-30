@@ -439,6 +439,107 @@ test IDs. CI fails if any S-rule has no passing test.
 | L6 | Tools are only as good as their four-part description; state object vs scratchpad; complex loop → framework; two-question retry grid; five decisions in order; "most problems are pipelines" | §4, §6, §10 |
 | L7 | Test case = input/standard/binary check; hard vs soft; kill criteria before tests; severity tags; 150–350 cases; harness via public interface; judge from another family; adversarial = more rows | §11, Phase 6 |
 | L8 | Five ship questions; three leaks; send less; retries + queue + cache; Portkey; Langfuse; hard stops; cost vs baseline; Knight Capital (automatic brake) and GitLab (tested restore) | §10 guard/outbox, §13 |
-| L9, L10 | Fine-tuning ladder; rent or own | *awaiting decks* |
+| L9 | Disagreement score = alarm, per-step eval = diagnosis; climb the ladder first; four questions; slice the eval by group; seven steps; the nine-line brief; stopping with evidence is a result; keep the loop after fine-tuning | §15 |
+| L10 | Rent vs own; four questions (three gates + one tiebreaker); seven proofs before renting; "change the job" (strip first); six ring jobs; decide per step; DPDP baseline | §16 |
 
 ---
+
+## 15. Fine-tuning track (L9, built in Phase 8)
+
+**One number to watch:** the **disagreement score** is the share of audited interpretations (10% CONFIRMED
+spot-checks plus every resolved escalation) where the manager overturns what the interpreter read.
+It is the alarm, not the diagnosis. Per-step evals say *where* it fails.
+
+**Per-step eval (the diagnosis).** Only one step is a fine-tuning candidate:
+
+| Step | Kind | Pass mark | Can it be fine-tuned? |
+|---|---|---|---|
+| Roster validation | code | 100% | No: code |
+| Reply cleaning | code | 100% on cleaner fixtures | No: code |
+| **Reply interpretation** (intent, fee, opt-out, off-brief) | **LLM** | **≥ 95% intent accuracy, 100% opt-out and off-brief recall** | **Yes: the only candidate** |
+| Policy / templates / timers / summary | code | 100% | Never |
+
+**The "loop" before fine-tuning (L9's binder).** When the manager corrects an interpretation, the
+pair `(cleaned_reply, context) → corrected label` is stored. Prompt v2+ pulls the few most relevant
+corrections in as few-shot examples. That is the feedback loop. It is expected to flatten on exactly the
+cases L9 describes: a *new kind of reply* it hasn't seen (Hinglish fee slang, sarcasm), habits it can't
+infer from 3 examples, and the manager's "off-day" labels.
+
+**Climb the ladder first, recording each rung's score:** (1) clearer instructions + rubric + few-shot
+→ (2) better information (cleaning, merged multi-message turns) → (3) stronger model for this step
+→ (4) fine-tune **only if all four are yes**: *failing* (below pass mark) · *easy fixes run out* (last two
+changes < 3 points) · *same mistake every time* (most misses share 1–2 patterns) · *teachable and stable*
+(enough clean examples; labels won't change next quarter). Then one more question: *does the gain pay for the work?*
+
+**Slice before deciding (L9's "hardware founders").** The eval is reported per slice: English vs
+**Hinglish/code-mixed**, clean vs typo-heavy, single vs multi-message. A slice can fail while the overall
+score passes. If misses concentrate in a thin slice, the answer is "fix the data first", not "train now".
+
+**Seven steps (tool-agnostic):** Define → Route + base model → Dataset → Pilot → Evaluate → Decide → Deploy & maintain.
+- *Dataset* (`finetune/build_dataset.py`): drop off-day labels · settle contradictions (keep current policy) ·
+  balance intents and languages (top up thin groups with labelled **synthetic** simulator examples, marked) ·
+  dedupe · **same prompt format as production** · split train / val / **sealed test (1 in 5)**.
+  Start ~50 clean examples, pilot, then scale toward 300.
+- *Pilot* (`finetune/train_lora.ipynb`): LoRA adapter on a ~3B open model (Qwen/Llama/Gemma) with Unsloth,
+  default settings; plot train vs validation loss; stop at the best validation point.
+- *Evaluate* (`finetune/evaluate.py`): the **same harness** on the sealed test vs three baselines:
+  base + today's prompt, production model, best earlier prompt.
+- *Decide:* **ship** (passes and beats the best prompt) · **fix the data and re-pilot** (misses in a thin slice) ·
+  **stop with evidence** (< 3 points after one retry). Stopping is a result, not a failure.
+- *Maintain:* name every model (`reply-interpreter-ft-v1`) and log which one produced each interpretation;
+  keep the loop running on top; retrain triggers: new campaign types, new creator languages, disagreement score > 10%.
+
+**Honest prior:** at ~60 invitations × ~3 replies ≈ **~180–200 interpretations a month**, 300 clean labels
+take months to collect, and Hinglish is likely to be the thin slice. The most likely Phase 8 result is
+*"pipeline built, data accumulating, stop with evidence for now"*. The win, if it comes, is quality and privacy, not cost.
+The nine-line Fine-Tuning Brief is filled in `finetune/BRIEF.md`.
+
+---
+
+## 16. Rent or own (L10, finalised in Phase 9)
+
+**Follow one reply (data lifecycle).** Creator email → mailbox provider (rented) → our DB: raw body
+(at rest, 90-day retention) → cleaning + **local redaction** (emails, phones, names → placeholders) → gateway
+→ rented model sees *invite ID + brief + O + redacted reply* only → structured `Interpretation` stored → code decides.
+The orchestrating code is "the road, not a stop". **What leaves:** the redacted reply text and the brief.
+**What never leaves:** `max_fee`, creator email/phone, other creators' data, manager email.
+
+**Who can say no here.** Glowleaf has no CTO/CSO/IT team. The **owner** holds all three vetoes (will it work,
+where does the data go, who looks after it). That is itself the strongest argument for renting.
+
+**Four questions: three gates and one tiebreaker, per step:**
+
+| Step | Can the data leave? (gate) | Good enough? (gate, our eval, not leaderboards) | Who looks after it? (gate) | Cost at our volume (tiebreaker) | Verdict |
+|---|---|---|---|---|---|
+| Reply interpretation | **Yes, after "strip first"** (redaction). Creator replies are commercial correspondence, not secret IP; fees shown are the creator's own asks, never M. Needs business terms. | Measured in Phase 3/6: must hit ≥95% / 100% recall | Rent: provider. Own: nobody (brand manager, no ML staff) → **own fails the gate** | ~200 calls/month ≈ tens of rupees rented vs a fixed ₹ thousands/month owned | **Rent via gateway** |
+| Eval judge | Test data only (synthetic + redacted) | Different family from interpreter | Rent | Runs per CI change, small | **Rent** (different provider) |
+| Optional personalisation line (OFF) | Public niche info only | Guard-checked | Rent | Negligible | **Rent**, if ever enabled |
+| Fine-tuned interpreter (Phase 8) | Only if a data gate ever forces it | Must beat best prompt on sealed test | Needs someone to run it: currently nobody | Far below crossover | **Not now**: build the pipeline, decide with evidence |
+
+**Seven proofs before saying yes to a rented provider** (recorded per provider in `RENT_OR_OWN.md`):
+zero-training guarantee · retention & deletion limits · data residency · SOC 2 Type II / ISO 27001 ·
+access logs · incident notification SLA (24–48h) · portability & exit. A missing proof means "not yet":
+switch provider through the gateway, or strip more.
+
+**Avoiding L10's three predictable mistakes:** we don't assume "open = free" (owning needs a GPU host + a person);
+we don't rent data we can't share (redaction happens before the gateway, and M is never sent);
+we don't shop leaderboards (our own eval decides).
+
+**The six ring jobs, and who does each:**
+
+| Job | L10 analogy | Glowleaf |
+|---|---|---|
+| Guardrails | the bouncer | `guard.py` (pre-send) + redaction (pre-LLM) + injection framing |
+| Gateway | the switchboard | Portkey (LiteLLM fallback): retries, fallback model, rate limits, budget cap; rent → own becomes a one-line change |
+| Structured output | the form | Pydantic schema + provider structured-output / Instructor, 1 repair retry |
+| Evaluation | the exam | our harness (`evals/`), optionally Promptfoo |
+| Observability | the flight recorder | Langfuse, redacted |
+| Fine-tuning tools | the training gym | Unsloth (Phase 8) |
+
+**DPDP baseline (penalties from 13 May 2027; build to it now).** Responsibility stays with Glowleaf even when a
+provider processes the data. Encryption, access control, tested backups, and **activity logs kept ≥ 1 year**
+(redacted metadata: who/what/when, not email bodies). Vendor contracts flow the same safeguards down.
+The opt-out suppression list is the consent mechanism (D29).
+
+**Expected verdict:** *start rented on written terms, per step, through a gateway, with redaction first.
+Own only if a data gate forces it, and only with someone to run it.*

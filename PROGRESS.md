@@ -28,4 +28,9 @@ Real email-provider choice affects threading and idempotency (Q9).
 - L7: severity semantics, hard vs soft assertions, eval method rules.
 - L8: new §13 production preview (five questions, three leaks, hard stops); new §14 lecture traceability.
 
-**Still awaiting:** L9 (fine-tuning) and L10 (rent or own), plus any other decks.
+## Phase 0 revision: lecture decks batch 2 (L9, L10). All decks received.
+
+- L9 → `DESIGN.md` §15: disagreement score as alarm vs per-step eval as diagnosis; only the interpreter is a candidate; ladder; four questions; eval sliced by language/format; seven steps; honest prior that "stop with evidence" is the likely result at ~200 replies/month.
+- L10 → `DESIGN.md` §16: follow-one-reply data lifecycle; the owner holds all three vetoes; per-step gates/tiebreaker table (verdict: rent via gateway, redaction first); seven proofs; six ring jobs; DPDP baseline.
+- `DECISIONS.md`: D29 (retention split 90 days / 1 year), D30 (disagreement-score source).
+
