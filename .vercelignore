@@ -1,0 +1,8 @@
+.venv
+tests
+evals/reports
+demo_output
+docs
+*.db
+.hypothesis
+.pytest_cache

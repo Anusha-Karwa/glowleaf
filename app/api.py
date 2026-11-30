@@ -13,8 +13,12 @@ import time
 from contextlib import asynccontextmanager
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+import os
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
 from .clock import ManualClock, ScaledClock
@@ -23,6 +27,10 @@ from .db import DB
 from .email_provider import SandboxEmailProvider, make_provider
 from .engine import Engine
 from .interpreter import make_interpreter
+from .oneshot import process as process_oneshot
+
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+ON_VERCEL = bool(os.environ.get("VERCEL"))
 
 log = logging.getLogger("glowleaf")
 
@@ -49,6 +57,11 @@ class Faults(BaseModel):
 
 def build_engine(settings: Optional[Settings] = None) -> Engine:
     s = settings or Settings.from_env()
+    if ON_VERCEL:
+        # serverless: no background thread and only /tmp is writable. Timers advance on each request.
+        s.WORKER_ENABLED = False
+        if s.DATABASE_PATH.startswith("./") or s.DATABASE_PATH == "glowleaf.db":
+            s.DATABASE_PATH = "/tmp/glowleaf.db"
     db = DB(s.DATABASE_PATH)
     clock = ManualClock() if s.CLOCK == "manual" else ScaledClock(s.TIME_SCALE)
     return Engine(s, db, make_provider(s, db), make_interpreter(s), clock)
@@ -79,6 +92,65 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
 
     app = FastAPI(title="Glowleaf Creator Outreach", lifespan=lifespan)
     app.state.engine = eng
+    last_tick = {"t": 0.0}
+
+    # ------------------------------------------------------------------ errors never crash the app
+    def _err(status: int, message: str, detail=None) -> JSONResponse:
+        body = {"ok": False, "error": message}
+        if detail is not None:
+            body["detail"] = detail
+        return JSONResponse(body, status_code=status)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(request: Request, exc: RequestValidationError):
+        missing = [".".join(str(x) for x in e.get("loc", [])[1:]) for e in exc.errors()]
+        return _err(400, "Invalid or missing input: " + ", ".join(m or "body" for m in missing)
+                    + ". Send the roster as multipart form field 'file' (.xlsx).", exc.errors())
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http(request: Request, exc: StarletteHTTPException):
+        if exc.status_code == 404 and not request.url.path.startswith(("/api", "/sandbox")):
+            return _page("Not found", "<h1>Page not found</h1><p><a href='/'>Go to the upload page</a></p>", status=404)
+        return _err(exc.status_code, str(exc.detail))
+
+    @app.exception_handler(Exception)
+    async def _unexpected(request: Request, exc: Exception):
+        log.exception("unhandled error")
+        return _err(500, f"Something went wrong while processing the request ({type(exc).__name__}). "
+                         "Nothing was sent. Please check the input and try again.")
+
+    @app.middleware("http")
+    async def lazy_tick(request: Request, call_next):
+        # Without a background worker (Vercel), timers advance whenever the app is used.
+        if not eng.s.WORKER_ENABLED and eng.s.CLOCK != "manual" and time.monotonic() - last_tick["t"] > 1:
+            last_tick["t"] = time.monotonic()
+            try:
+                eng.tick()
+            except Exception:
+                log.exception("lazy tick failed")
+        return await call_next(request)
+
+    async def _read_upload(file: Optional[UploadFile]) -> tuple[bytes, str]:
+        if file is None or not getattr(file, "filename", None):
+            raise HTTPException(400, "No file uploaded. Send the roster as multipart form field 'file' (.xlsx).")
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"File too large (limit {MAX_UPLOAD_BYTES // (1024 * 1024)} MB).")
+        if not content:
+            raise HTTPException(400, "The uploaded file is empty.")
+        return content, file.filename or "roster.xlsx"
+
+    def _parse_replies(raw: Optional[str]) -> dict:
+        if raw is None or not str(raw).strip():
+            return {}
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(400, f"'replies' is not valid JSON ({exc.msg}). Expected "
+                                     '{"INV-001": ["first reply", "second reply"]}.')
+        if not isinstance(data, dict) or not all(isinstance(v, (list, str)) for v in data.values()):
+            raise HTTPException(400, '\'replies\' must be an object like {"INV-001": ["first reply", "second reply"]}.')
+        return data
 
     # ------------------------------------------------------------------ pages
     @app.get("/", response_class=HTMLResponse)
@@ -95,6 +167,14 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
   <label>Your email (for problems with the file)<input type="email" name="uploader_email" required placeholder="manager@glowleaf.in"></label>
   <button type="submit">Check roster</button>
 </form>
+<h2>Or: process instantly (compressed 2-hour run, simulated replies)</h2>
+<form class=card action="/process" method="post" enctype="multipart/form-data">
+  <label>Roster (.xlsx)<input type="file" name="file" accept=".xlsx" required></label>
+  <label>Creator replies, optional (JSON)<textarea name="replies" rows="4" placeholder='{{"INV-001": ["I would do it for 12k"]}}'></textarea></label>
+  <button type="submit">Process now</button>
+  <p class=muted>Runs the whole campaign in one go: invites, replies, reminders, timeouts, escalations and the summary.
+  Invitations without replies time out as NO_RESPONSE. Same as <code>POST /api/process</code>.</p>
+</form>
 <h2>Recent runs</h2>
 <table><tr><th>Run</th><th>File</th><th>Status</th><th>Uploaded</th></tr>{rows}</table>
 <p class=muted>Mode: {eng.s.MODE} · email: {eng.s.EMAIL_PROVIDER} · interpreter: {getattr(eng.interpreter, 'name', '?')} ·
@@ -102,9 +182,22 @@ clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g
         return _page("Glowleaf outreach", body)
 
     @app.post("/upload", response_class=HTMLResponse)
-    async def upload_form(file: UploadFile = File(...), uploader_email: str = Form(...)):
-        out = eng.upload(await file.read(), file.filename or "roster.xlsx", uploader_email)
+    async def upload_form(file: Optional[UploadFile] = File(None), uploader_email: str = Form("")):
+        try:
+            content, name = await _read_upload(file)
+        except HTTPException as exc:
+            return _page("Upload problem", f"<p class=err>{html.escape(str(exc.detail))}</p><p><a href='/'>Back</a></p>", status=exc.status_code)
+        out = eng.upload(content, name, uploader_email)
         return RedirectResponse(f"/runs/{out['run_id']}", status_code=303)
+
+    @app.post("/process", response_class=HTMLResponse)
+    async def process_form(file: Optional[UploadFile] = File(None), replies: str = Form(""), uploader_email: str = Form("")):
+        try:
+            content, name = await _read_upload(file)
+            res = process_oneshot(content, name, uploader_email, _parse_replies(replies), eng.s)
+        except HTTPException as exc:
+            return _page("Input problem", f"<p class=err>{html.escape(str(exc.detail))}</p><p><a href='/'>Back</a></p>", status=exc.status_code)
+        return _page("Result", _oneshot_html(res))
 
     @app.post("/runs/{run_id}/start")
     def start_form(run_id: str):
@@ -120,8 +213,20 @@ clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g
 
     # ------------------------------------------------------------------ JSON API
     @app.post("/api/upload")
-    async def api_upload(file: UploadFile = File(...), uploader_email: str = Form(""), confirm: bool = Query(False)):
-        return eng.upload(await file.read(), file.filename or "roster.xlsx", uploader_email, confirm=confirm)
+    async def api_upload(file: Optional[UploadFile] = File(None), uploader_email: str = Form(""), confirm: bool = Query(False)):
+        content, name = await _read_upload(file)
+        return eng.upload(content, name, uploader_email, confirm=confirm)
+
+    @app.post("/api/process")
+    async def api_process(file: Optional[UploadFile] = File(None), replies: str = Form(""), uploader_email: str = Form("")):
+        """Roster (+ optional scripted replies) in, complete outcome out, in one request."""
+        content, name = await _read_upload(file)
+        return process_oneshot(content, name, uploader_email, _parse_replies(replies), eng.s)
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "interpreter": getattr(eng.interpreter, "name", "?"), "mode": eng.s.MODE,
+                "vercel": ON_VERCEL}
 
     @app.post("/api/runs/{run_id}/start")
     def api_start(run_id: str):
@@ -204,7 +309,7 @@ CSS = """
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:1100px;margin:0 auto;padding:24px 16px 64px}h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px}
 a{color:var(--accent)}.muted{color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}
-form.card label{display:block;margin:0 0 12px;font-weight:600}form.card input{display:block;margin-top:4px;width:100%;max-width:420px;padding:8px;
+form.card label{display:block;margin:0 0 12px;font-weight:600}form.card textarea,form.card input{display:block;margin-top:4px;width:100%;max-width:420px;padding:8px;
 border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
 button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer}
 table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:14px}
@@ -222,9 +327,28 @@ def _t(iso: str) -> str:
     return (iso or "")[:16].replace("T", " ")
 
 
-def _page(title: str, body: str, refresh: bool = False) -> HTMLResponse:
+def _oneshot_html(res: dict) -> str:
+    e = html.escape
+    parts = ["<p><a href='/'>← back</a></p><h1>Result</h1>"]
+    if res["status"] == "REJECTED":
+        parts.append("<div class=card><h2 class=err>Roster rejected: nothing was sent to creators</h2><ol>"
+                     + "".join(f"<li>{e(p['text'])}</li>" for p in res["errors"]) + "</ol></div>")
+    if res.get("warnings"):
+        parts.append("<details class=card><summary class=warn>Warnings ({})</summary><ul>".format(len(res["warnings"]))
+                     + "".join(f"<li>{e(p['text'])}</li>" for p in res["warnings"]) + "</ul></details>")
+    if res.get("summary_lines"):
+        parts.append("<h2>Creator outreach summary</h2><pre>" + e("\n".join(res["summary_lines"])) + "</pre>")
+    for x in res.get("escalations", []):
+        parts.append(f"<details class=card><summary><b>{e(x['subject'])}</b></summary><pre>{e(x['body'])}</pre></details>")
+    items = "".join(f"<details><summary>{e(m['at'][11:16])} · <b>{e(m['kind'])}</b> → {e(m['to'])} · {e(m['subject'])}</summary>"
+                    f"<pre>{e(m['body'])}</pre></details>" for m in res.get("emails", []))
+    parts.append(f"<h2>All emails ({len(res.get('emails', []))})</h2><div class=card>{items}</div>")
+    return "".join(parts)
+
+
+def _page(title: str, body: str, refresh: bool = False, status: int = 200) -> HTMLResponse:
     meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
-    return HTMLResponse(f"""<!doctype html><html lang=en><head><meta charset=utf-8>
+    return HTMLResponse(status_code=status, content=f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">{meta}<title>{html.escape(title)}</title>
 <style>{CSS}</style></head><body><main>{body}</main></body></html>""")
 
