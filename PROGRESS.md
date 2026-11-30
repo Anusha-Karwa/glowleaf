@@ -34,3 +34,37 @@ Real email-provider choice affects threading and idempotency (Q9).
 - L10 → `DESIGN.md` §16: follow-one-reply data lifecycle; the owner holds all three vetoes; per-step gates/tiebreaker table (verdict: rent via gateway, redaction first); seven proofs; six ring jobs; DPDP baseline.
 - `DECISIONS.md`: D29 (retention split 90 days / 1 year), D30 (disagreement-score source).
 
+
+## Scope change (reviewer, 2026-11-30)
+
+Fine-tuning, rent-or-own and the heavier production items are course material, not required.
+Focus: the core project. Open questions Q1–Q11 → defaults in `DECISIONS.md` applied.
+
+## Phases 1–6 + demo: the core system (2026-11-30)
+
+**Built**
+- `app/roster.py`: all-or-nothing validation, every problem in one pass with sheet/row/column/fix; 22 blocking checks, 8 warnings; rejection email with fallback recipients.
+- `app/policy.py`: the full decision table (rows 0–14) and timers as pure functions; per-invite caps.
+- `app/cleaning.py`, `app/money.py`, `app/interpreter.py`: reply cleaning, INR parsing (k, lakh, ₹, Rs/-, words, Hinglish "hazaar", ranges, USD), rule-based reader + Claude structured-output reader, quote verification, redaction before any LLM call.
+- `app/templates.py`, `app/guard.py`: deterministic emails; pre-send guard on every email.
+- `app/db.py`, `app/email_provider.py`, `app/engine.py`, `app/graph.py`: SQLite with fee constraints, outbox + idempotency keys, sandbox and SMTP/IMAP providers, LangGraph per-event graph, thread routing with sender check, timers, sweeper, exactly-once summary, pause on inbox loss.
+- `app/api.py`: upload page, pre-flight preview with **Start outreach**, live run dashboard, JSON API, sandbox endpoints.
+- `simulator/`: 20 personas (agreeable, haggler, above-max, persistent, exclusivity, usage rights, opt-out, ghost, late, unclear→clear, unclear×2, prompt injector, audience flexer, out-of-office, deliverable changer, below standard, Hinglish, typos, multi-message, question asker).
+- `evals/`: kill criteria K1–K10 checker, 194 conversation cases (28 seed + 166 generated partitions), 128 labelled replies, harness (in-process or HTTP-only), rule/Claude judge, markdown reports.
+- `scripts/demo.py`: template run, broken-roster run, 20-creator campaign, timeline, summary, escalations.
+
+**Results**
+- pytest: **174 passed** (roster 33, policy 51 incl. 600 random Hypothesis conversations, interpreter 6, cleaning/money/guard 56, engine 20, campaign 5, HTTP 3).
+- Interpreter (rules) on 128 labelled replies: **100% intent+fee**, **100% opt-out recall**, **100% off-brief recall**, 0 false opt-outs.
+- Eval harness: **194/194** (143 Critical, 48 High, 3 Low), identical verdicts on two runs.
+- 20-creator simulated campaign: every persona ends as expected; all kill criteria pass; campaign locked in 75 business minutes; summary inside the 2-hour window. Same result through a live server over HTTP.
+- Bug found by the evals and fixed: no reminder after silence that followed our counter-offer (D42).
+
+**Not done / open**
+- Claude interpreter is written against the SDK but has not been run against the live API (no key in this environment). Run `INTERPRETER=claude python -m evals.run` once a key is in `.env`.
+- SMTP/IMAP provider is written but untested against a real mailbox.
+- Not built (out of scope): Langfuse/Portkey, load test, fine-tuning, rent-or-own write-up.
+
+**Risks**
+- The 2-hour window will mark slow real creators NO_RESPONSE (24-hour mode is a settings change; see `.env.example`).
+- The rule reader is strong on the phrasings it has seen; unusual phrasing tends to fall to "unclear" (one clarification) or escalation, which is the safe direction.

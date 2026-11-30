@@ -237,6 +237,13 @@ def test_mid_thread_silence_gets_the_one_reminder_if_unused():
     assert a.sends[0].template == "reminder" and a.sends[0].amount == M
 
 
+def test_reminder_after_we_answered_a_reply_in_the_same_step():
+    # regression (found by the eval suite): reply and our counter share one timestamp
+    s = state(status="NEGOTIATING", counter_used=True, current_offer=M, last_inbound_at=T0, last_outbound_at=T0)
+    a = decide_timeout(s, T0 + timedelta(minutes=40), HARD)
+    assert a.sends and a.sends[0].template == "reminder"
+
+
 def test_hard_deadline_force_finals():
     assert decide_timeout(state(), HARD, HARD).updates["status"] == "NO_RESPONSE"
     assert decide_timeout(state(), HARD, HARD, pending_inbound=True).updates["status"] == "ESCALATED"

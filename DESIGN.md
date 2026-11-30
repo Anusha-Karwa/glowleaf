@@ -1,6 +1,8 @@
 # Glowleaf Creator Outreach Agent: Design (Phase 0)
 
-> Status: **DRAFT, awaiting review.** No application code has been written.
+> Status: **implemented.** The core system (spec Phases 1–6) is built and tested; see `PROGRESS.md`.
+> Sections 13, 15 and 16 (production hardening, fine-tuning, rent-or-own) record course material and are
+> out of scope for this build at the reviewer's request.
 > Source of truth: the problem statement in `docs/brief/MESA_T2_Mid-term_Build_GlowleafSkincare.pdf`.
 > Build spec: `docs/brief/Glowleaf_Claude_Code_Prompt.md`. Ambiguity calls: `DECISIONS.md`.
 
@@ -105,9 +107,9 @@ to "send counter-offer") and buy no capability, because there is no open-ended c
 4. **Retry table** → §10 (L6 two-question grid).
 5. **Framework choice** → LangGraph (this section).
 
-> Fallback note: if LangGraph's checkpointer proves awkward for timer-driven wake-ups, the same graph
-> can run as a hand-rolled state machine over the same `InvitationState` table. The policy, guard
-> and tests don't change. Any switch gets recorded in `DECISIONS.md`.
+> **As built (D32):** the graph processes one event per invocation: `route → send_invite | (clean_reply →
+> interpret → decide) | decide_timeout → act`. The persisted `InvitationState` is the checkpoint, committed
+> together with its outbox rows. Waits happen between invocations, so a restart loses nothing.
 
 ---
 

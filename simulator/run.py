@@ -67,11 +67,14 @@ class InProcess:
     def run_view(self, run_id):
         return json.loads(json.dumps(self.e.run_view(run_id), default=str))
 
+    def suppression(self):
+        return [dict(r) for r in self.e.db.q("SELECT * FROM suppression")]
+
 
 class HTTP:
-    def __init__(self, base: str):
+    def __init__(self, base: str = "", client=None):
         import httpx
-        self.c = httpx.Client(base_url=base, timeout=60)
+        self.c = client or httpx.Client(base_url=base, timeout=60)
 
     def upload(self, content, name, uploader):
         r = self.c.post("/api/upload", params={"confirm": "true"}, files={"file": (name, content)},
@@ -91,6 +94,9 @@ class HTTP:
 
     def run_view(self, run_id):
         return self.c.get(f"/api/runs/{run_id}").json()
+
+    def suppression(self):
+        return self.c.get("/sandbox/suppression").json()
 
 
 @dataclass

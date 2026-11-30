@@ -181,7 +181,8 @@ def decide_timeout(
         return Action(rule="t:hard_deadline", updates=_final("NO_RESPONSE"))
     if run_paused or state.status not in WAITING_STATUSES or state.last_outbound_at is None:
         return Action(rule="t:nothing")
-    waiting_since_our_email = state.last_inbound_at is None or state.last_inbound_at < state.last_outbound_at
+    # equal timestamps = our email answered their reply in the same step, so we ARE waiting on them
+    waiting_since_our_email = state.last_inbound_at is None or state.last_inbound_at <= state.last_outbound_at
     if not waiting_since_our_email:
         return Action(rule="t:nothing")
     if state.reminder_sent:

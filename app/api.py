@@ -27,6 +27,26 @@ from .interpreter import make_interpreter
 log = logging.getLogger("glowleaf")
 
 
+
+class InboundIn(BaseModel):
+    sender: str
+    subject: str
+    body: str
+    in_reply_to: Optional[str] = None
+    auto_submitted: bool = False
+
+
+class Advance(BaseModel):
+    minutes: float = 0
+    tick: bool = True
+
+
+class Faults(BaseModel):
+    bounce: list[str] = []
+    transient_failures: dict[str, int] = {}
+    inbox_mode: Optional[str] = None
+
+
 def build_engine(settings: Optional[Settings] = None) -> Engine:
     s = settings or Settings.from_env()
     db = DB(s.DATABASE_PATH)
@@ -65,7 +85,7 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
     def home():
         runs = eng.db.q("SELECT run_id, filename, status, uploaded_at FROM runs ORDER BY uploaded_at DESC LIMIT 20")
         rows = "".join(f"<tr><td><a href='/runs/{r['run_id']}'>{r['run_id']}</a></td><td>{html.escape(r['filename'] or '')}</td>"
-                       f"<td><span class='st st-{r['status']}'>{r['status']}</span></td><td>{r['uploaded_at'][:19]}</td></tr>"
+                       f"<td><span class='st st-{r['status']}'>{r['status']}</span></td><td>{_t(r['uploaded_at'])}</td></tr>"
                        for r in runs) or "<tr><td colspan=4>No uploads yet.</td></tr>"
         body = f"""
 <h1>Glowleaf creator outreach</h1>
@@ -133,12 +153,6 @@ clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g
             raise HTTPException(404, "sandbox endpoints are only available in MODE=sandbox")
         return eng.provider
 
-    class InboundIn(BaseModel):
-        sender: str
-        subject: str
-        body: str
-        in_reply_to: Optional[str] = None
-        auto_submitted: bool = False
 
     @app.post("/sandbox/inbound")
     def sandbox_inbound(m: InboundIn):
@@ -151,9 +165,6 @@ clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g
     def sandbox_mailbox(address: Optional[str] = None, direction: str = "out"):
         return _sandbox().mailbox(address, direction)
 
-    class Advance(BaseModel):
-        minutes: float = 0
-        tick: bool = True
 
     @app.post("/sandbox/clock/advance")
     def sandbox_advance(a: Advance):
@@ -165,10 +176,6 @@ clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g
             eng.tick()
         return {"now": eng.clock.now().isoformat()}
 
-    class Faults(BaseModel):
-        bounce: list[str] = []
-        transient_failures: dict[str, int] = {}
-        inbox_mode: Optional[str] = None
 
     @app.post("/sandbox/faults")
     def sandbox_faults(f: Faults):
@@ -211,6 +218,10 @@ border-radius:8px;padding:8px 12px;min-width:110px}.kpi b{display:block;font-siz
 """
 
 
+def _t(iso: str) -> str:
+    return (iso or "")[:16].replace("T", " ")
+
+
 def _page(title: str, body: str, refresh: bool = False) -> HTMLResponse:
     meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
     return HTMLResponse(f"""<!doctype html><html lang=en><head><meta charset=utf-8>
@@ -223,8 +234,8 @@ def _run_html(eng: Engine, v: dict) -> str:
     rep = run["report"]
     parts = [f"<p><a href='/'>← all runs</a></p><h1>Run {e(run['run_id'])}</h1>",
              f"<p>File <b>{e(run['filename'] or '')}</b> · status <span class='st st-{run['status']}'>{run['status']}</span>"
-             f"{' · started ' + run['started_at'][:19] if run['started_at'] else ''}"
-             f"{' · deadline ' + run['hard_deadline_at'][:19] if run['hard_deadline_at'] else ''} · now {v['now'][:19]}</p>"]
+             f"{' · started ' + _t(run['started_at']) if run['started_at'] else ''}"
+             f"{' · deadline ' + _t(run['hard_deadline_at']) if run['hard_deadline_at'] else ''} · now {_t(v['now'])}</p>"]
     if run["status"] == "PAUSED":
         parts.append(f"<p class=warn><b>Paused:</b> {e(run['paused_reason'] or '')}</p>")
     if rep.get("errors"):

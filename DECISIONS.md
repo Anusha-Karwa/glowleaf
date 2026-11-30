@@ -1,5 +1,9 @@
 # Decisions log
 
+> **Status:** the reviewer asked to focus on building the core project, so the defaults below
+> (including the ones marked "Confirm?") are what is implemented. Any of them can be changed later;
+> most are a single setting or a single row in `app/policy.py`.
+
 Each entry: the ambiguity, the default taken, why, and whether it needs the reviewer's confirmation.
 Defaults D1–D11 come from the build spec §3.3. D12 onward were found while designing Phase 0.
 
@@ -42,3 +46,20 @@ Defaults D1–D11 come from the build spec §3.3. D12 onward were found while de
 | D28 | Hinglish / code-mixed replies. | Supported in interpreter + eval set (≥ 20% of labelled set). Emails stay in English. | Spec §11.5 persona; brand tone. | — |
 | D29 | Retention: spec says raw emails ~90 days; L10 DPDP baseline says activity logs ≥ 1 year. | Raw email bodies 90 days. Redacted activity/audit logs (ids, statuses, amounts, timestamps, prompt version) 1 year. Suppression list kept indefinitely (needed to honour the opt-out). | Both rules met: content is short-lived, proof is long-lived. | — |
 | D30 | Disagreement-score source | Manager's 10% CONFIRMED audit + every resolved escalation, captured on the dashboard as a corrected label. | L9: the score needs a steady stream of human verdicts. | **Yes (Q11)** |
+
+## Decisions made while building
+
+| ID | Ambiguity / choice | Decision | Why |
+|---|---|---|---|
+| D31 | Invite IDs not shaped like `INV-001` | Blocking unless `INV-<number>`; fewer than 3 digits is only a warning | Email subjects (`[INV-xxx]`) and the summary line format depend on it |
+| D32 | How LangGraph holds state across hours | The graph processes **one event** (start, reply or timer) per invocation. The persisted `InvitationState` row is the checkpoint, committed with its outbox rows in one transaction | Waits of up to 2 h (or 24 h) happen between invocations, so nothing lives in memory; a restart loses nothing; every node stays a pure step over the shared state (L6) |
+| D33 | Which reader when no API key | A deterministic rule-based interpreter is the offline default (100% on the 128 labelled replies). With `ANTHROPIC_API_KEY`, Claude reads replies through structured output, with a fallback model on refusal or error; either way code verifies every quote | Runs end-to-end in sandbox with no keys; the policy and guard don't care which reader is used |
+| D34 | Guard's money check on manager emails | Applies to creator emails only. Escalations deliberately show S, M and the creator's ask, because the manager needs them | The max fee must never reach a creator except in the one counter-offer |
+| D35 | Empty `campaign` | Blocking | Every email names the campaign |
+| D36 | Late replies (D7) without an LLM read | Any late non-opt-out reply on a NO_RESPONSE or DECLINED invitation is forwarded to the manager once. An opt-out in a late reply is still honoured (suppressed) | We never auto-reply to a closed thread; opt-outs must work at any time (K2) |
+| D37 | Confirmation email bounces | The invitation is re-opened as ESCALATED `unreachable` and the fee cleared | No deal exists until the creator has been told the terms |
+| D38 | Opt-out in an email we can't match to any invitation | The sender is still suppressed | K2 must hold even for unthreaded mail |
+| D39 | Creator email keeps failing transiently | 2 rounds × 4 tries (1 s, 2 s, 4 s + jitter), then ESCALATED `unreachable`. Manager emails retry every tick until sent | L6 grid: a human can supply a working address; the summary has no substitute |
+| D40 | Holding note on a sender mismatch | Not sent | We don't know who is writing; the manager decides |
+| D41 | "12k + GST", "plus GST" | Treated as `payment_terms`, so ESCALATED | GST changes what is actually paid; that's the manager's call |
+| D42 | Reminder timing after we answered a reply | "Waiting on the creator" includes the case where their reply and our answer share a timestamp | Found by the eval suite (`timer-silence-after-counter`); fixed with a regression test |
