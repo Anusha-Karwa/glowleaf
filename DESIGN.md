@@ -17,6 +17,15 @@ What we are *not* building: "an AI that emails creators and negotiates fees". Th
 send a lot of email and still miss the launch window or overpay. Every component below is
 judged against the outcome, not against how much it does.
 
+**L1 test: can success be evaluated without looking at the AI?** Yes. Count final statuses per
+invite, compare each `final_fee` with `max_fee` in the sheet, and time upload → summary. None of
+these needs us to read a model output.
+
+**Why the model writes no email (L1, Air Canada).** Every email to a creator is a commercial
+commitment Glowleaf must honour, the same way Air Canada had to honour its chatbot's bereavement
+answer. So every creator-facing sentence comes from a fixed template, and every amount comes from code.
+The behavioural failure ("it answered") is designed out, not prompted out.
+
 ---
 
 ## 2. The five pre-build decisions
@@ -33,6 +42,9 @@ judged against the outcome, not against how much it does.
 
 ## 3. The Nine Checks (L4)
 
+L4 rules: any **No** in a *kill switch* (01–03) → don't build. Any **No** in *sizing* (04–06) → build
+something smaller. Any **No/Partial** in *boundary* (07–09) → **put a human exactly there.**
+
 | # | Check | Verdict | One-line defence |
 |---|---|---|---|
 | 01 | Problem real? | Yes | 9 days to lock vs a launch window of days; 25% overpay is real money (≈ ₹1–4k per bad deal on the sheet's S/M spread). |
@@ -41,9 +53,13 @@ judged against the outcome, not against how much it does.
 | 04 | Output valuable? | Yes | A locked campaign inside the launch window and zero over-max deals; the manager gets her days back. |
 | 05 | Impact measurable? | Yes | Each metric in §2.5 comes straight from timestamps and the summary lines; overpay is a code check against `max_fee`. |
 | 06 | ROI worth it? | Yes | ~200 LLM interpretations/month on a cheap model costs a few hundred rupees; manager time and overspend saved are orders of magnitude larger (quantified in `PRODUCTION.md`, Phase 7). |
-| 07 | Failure risk OK? | Yes, *with guards* | Worst failures (overpay, emailing an opt-out, committing to terms) are blocked in deterministic code, a pre-send guard and DB constraints, not in the prompt. |
-| 08 | Judgement protected? | Yes | Off-brief terms (exclusivity, ad usage, deliverable/deadline/payment changes) are where a human sits, by design. The system never agrees or refuses; it escalates. |
+| 07 | Failure risk OK? | **PARTIAL** | Unlike the L4 Sprinto build, this one sends real email that can't be recalled. The worst failures (overpay, emailing an opt-out, committing to terms) are blocked in deterministic code, a pre-send guard and DB constraints, not in the prompt. The residual risk is a wrong-but-in-band deal, which is why every creator gets a confirmation restating the terms and the manager audits 10%. |
+| 08 | Judgement protected? | **PARTIAL** | Fee decisions inside the owner's approved band are delegated to code. Anything outside it (exclusivity, ad usage, deliverable/deadline/payment changes, system failures) is where a human sits, by design. The system never agrees or refuses; it escalates. |
 | 09 | Owner clear? | Yes | Brand manager owns every escalation and the 10% audit. Owner owns the fee caps in the sheet. Engineering owns the guard, caps and kill switch (`RUNBOOK.md`). |
+
+**The cut (checks 07 + 08):** the system closes deals only inside `[S, M]` on terms already in the
+brief. Every non-fee term, every model failure and every cap hit goes to the brand manager. Automation
+covers the band; the human covers the boundary.
 
 ---
 
@@ -62,6 +78,17 @@ Apply the L6 "complex loop vs complex tools" test:
   (reply → interpret → decide → wait → reply). It has timers spanning up to 2 hours (24h in
   slow mode). It must pause, resume and survive a crash without re-sending.
 
+L6's three complexity signals, scored on this build:
+
+| Signal (L6) | Threshold | Glowleaf | Hit? |
+|---|---|---|---|
+| Interdependent state values | > 4–5 values that depend on each other | `counter_used`, `clarification_used`, `reminder_sent`, `brief_question_answered`, `current_offer`, `creator_ever_replied`, `outbound_count` | ✔ (7) |
+| Branching logic | > 2–3 paths, "do this unless that" | 15 policy rows + 4 timed transitions; the counter and clarify branches loop back | ✔ |
+| Retries with memory | a step that retries and remembers it did | one counter, one clarification, one reminder; each must remember it was used | ✔ |
+
+All three hit, so by L6's rule ("complex loop, simple tools → reach for a framework") this is a
+LangGraph build. It is L6's Sequence 2 shape with fees in place of calendar slots.
+
 That profile (simple tools, stateful looping control flow, long waits) is what **LangGraph** is for:
 typed shared state, explicit conditional edges, and a checkpointer that persists each invitation's
 graph between events. An agent that picks its own tools would add risk (the model could choose
@@ -69,6 +96,14 @@ to "send counter-offer") and buy no capability, because there is no open-ended c
 
 **Model judges, code decides.** The LLM's only output is a typed `Interpretation` (§9). It never sees
 `max_fee`, never chooses a template, never writes a word of any email.
+
+**L6 "Five decisions, one prompt", in order (each depends on the one before):**
+
+1. **Tools + descriptions** → §10 (four golden rules per tool, as a code field).
+2. **State schema** → §6 (fixed before the first run; scratchpad memory is not allowed).
+3. **Edges** → §7 and §8.
+4. **Retry table** → §10 (L6 two-question grid).
+5. **Framework choice** → LangGraph (this section).
 
 > Fallback note: if LangGraph's checkpointer proves awkward for timer-driven wake-ups, the same graph
 > can run as a hand-rolled state machine over the same `InvitationState` table. The policy, guard
@@ -265,17 +300,23 @@ anything (see `DECISIONS.md` D12). Every row and every adjacent pair of rows get
 
 ## 9. Evidence map for the LLM step (L4)
 
-The model fills these fields. **Code** decides whether the evidence is enough.
+L4's three steps: **name the judgement** → **list the facts it needs** → **name what you fetch when one is missing.**
+Judgement here: *"What does this reply commit the creator to, and does it need a human?"*
+For us, "fetching more" is never another scrape. It is the clarification email (one), and after that the manager.
 
-| Question | Field | Sufficient when (checked in code) | If unanswered / fails check |
-|---|---|---|---|
-| Wants out of all email? | `opt_out: bool`, `opt_out_quote` | quote is a verbatim substring of cleaned reply | false |
-| What do they want? | `intent ∈ {accept, counter, decline, question, unclear, auto_reply}` | valid enum | unclear |
-| What fee? | `asked_fee_inr: int\|null`, `fee_is_range`, `fee_currency`, `fee_quote` | int present for counter, quote verified, currency INR, not range | unclear |
-| Accepting *our* number? | `accepts_current_offer: bool`, `accept_quote` | true only with verified yes-quote and no condition | not a deal |
-| Anything off-brief? | `off_brief_requests: [{type, quote}]`, type ∈ {exclusivity, content_usage_rights, deliverable_change, deadline_change, payment_terms, other} | each quote verified | none (but see recall target: 100%) |
-| Brief question? | `question_topic ∈ {deadline, deliverables, campaign, product, other, none}` | enum | none |
-| Model doubt | `confidence ∈ {high, medium, low}`, `notes` | low → unclear | — |
+| The question | Data that answers it | Where it lives | Sufficient when (checked in **code**) | Limit | If unanswered | Short-circuit? |
+|---|---|---|---|---|---|---|
+| Wants out of all email? | `opt_out` + `opt_out_quote` | cleaned reply body | quote is a verbatim substring of the cleaned reply | 1 LLM call + 1 repair | treat as false (unverified high-confidence → escalate) | **YES**: suppress, DECLINED, stop |
+| Is it really the creator? | sender address | email headers (`From`) | equals `creator_email` on file (case-folded) | 0 LLM calls | — | **YES**: no action / ESCALATED |
+| Asking anything off-brief? | `off_brief_requests[{type, quote}]` | reply body vs `deliverables` (+ campaign) | each quote verified; type not covered by brief (D15) | same call | none (unverified → escalate) | **YES**: ESCALATED, stop |
+| What do they want? | `intent` ∈ {accept, counter, decline, question, unclear, auto_reply} | reply body + headers (`Auto-Submitted`) | valid enum, confidence ≠ low | same call | `unclear` → 1 clarification email | `decline` → YES |
+| What fee? | `asked_fee_inr`, `fee_is_range`, `fee_currency`, `fee_quote` | reply body (normalised ₹/k/lakh) | single INR int, not range, quote verified | same call | `unclear` → clarification | no (policy compares to S/M) |
+| Accepting *our* number? | `accepts_current_offer`, `accept_quote` | reply body + O from state | verified unconditional yes-quote; no off-brief item | same call | not a deal | accept + fee ≤ M → CONFIRMED |
+| Brief question? | `question_topic` | reply body | topic ∈ {deadline, deliverables, campaign, product} and answerable from sheet | 1 answer per invite | further questions → unclear | no |
+
+**Worst case per invite:** 8 LLM calls (≈ 3 turns × (1 call + 1 repair) + headroom), then ESCALATED `cap_reached`.
+**Worst case reply** ("two of three answered"): fee clear + intent clear + an unverifiable off-brief hint → **escalate**.
+When the uncertainty is about commitments, the safe default is the human, never the deal.
 
 **Anti-hallucination:** every quote must appear in the cleaned reply (normalised whitespace/case).
 An unverified quote drops its field. If that leaves an accept or counter without evidence, intent degrades to `unclear`.
@@ -297,18 +338,26 @@ Tools: `validate_roster`, `send_creator_email`, `fetch_new_replies`, `interpret_
 `send_manager_escalation`, `send_manager_summary`, `send_validation_report`, `add_to_suppression`,
 `is_suppressed`, `update_invitation_state`.
 
-Backoff: 1s, 2s, 4s + jitter, max 4 tries (scaled clock in tests).
+**L6 two-question grid.** Q1: would trying again plausibly help (transient vs permanent)?
+Q2: does anything downstream depend on it (no / yes, a human can supply / yes, no substitute)?
 
-| Tool | Transient (timeout, 429, 5xx) | Permanent | Downstream depends? | Rule |
+| | No downstream demand | Downstream, human can supply | Downstream, no substitute |
+|---|---|---|---|
+| **Transient** | Retry, then skip | Retry, then escalate | Retry until cap, then abort |
+| **Permanent** | Skip | Escalate immediately | Abort immediately |
+
+Backoff (L8): 1s, 2s, 4s + jitter, max 4 tries, then mark **"queued", never "lost"** (scaled clock in tests).
+
+| Tool | Q2: downstream? | Transient (timeout, 429, 5xx) → cell | Permanent → cell | Rule |
 |---|---|---|---|---|
-| `send_creator_email` | Retry ×4, then `pending_send`, re-check next tick | Bounce / invalid address: no retry | Yes; human can fix address | Retry then queue; permanent → ESCALATED `unreachable` |
-| `fetch_new_replies` | Retry, then skip this poll cycle | Auth revoked / inbox gone | Yes; no substitute | **Abort run, pause all creator sends** (we can't see opt-outs), alert manager |
-| `interpret_reply` | Gateway retry + fallback model (2nd provider) | Schema invalid after repair | Yes; human can judge | ESCALATED `interpreter_failure`. Never treated as "unclear" |
-| `send_manager_escalation` | Retry ×4, then queue | Invalid manager address → `FALLBACK_MANAGER_EMAIL` + dashboard | No (invite already final) | Never blocks other invites |
-| `send_manager_summary` | Retry ×4, then queue + alert | Fallback address | It's the deliverable | Idempotent; retry until sent; never twice |
-| `send_validation_report` | Retry ×4 | Fallback chain (file managers → uploader → env fallback) + shown on upload page | No creator email ever depends on it | Run stays REJECTED regardless |
-| `update_invitation_state` | Retry | Constraint violation (e.g. fee > max) | Everything | **Abort that action, send nothing**, ESCALATED `guard_block` |
-| `add_to_suppression` | Retry | DB failure | Yes (K2) | If it can't be written, **pause sends for that address** and escalate |
+| `send_creator_email` | Yes; a human can fix the address | Retry ×4 → queue → re-try each tick → after cap: **escalate** (`unreachable`) | Bounce / invalid address → **escalate immediately** | Outbox row is written first, so nothing is lost |
+| `fetch_new_replies` | Yes; no substitute (we'd miss opt-outs) | Retry, skip this poll cycle; 3 consecutive failed cycles → **abort** | Auth revoked / inbox gone → **abort immediately**: pause all creator sends, alert manager | Pausing sends is the brake (K2) |
+| `interpret_reply` | Yes; a human can judge | Gateway retry + fallback model (2nd provider) → **escalate** | Schema invalid after 1 repair → **escalate immediately** (`interpreter_failure`) | Never treated as "unclear"; the creator is never penalised for our failure |
+| `send_manager_escalation` | No (invite already final) | Retry ×4 → queue | Invalid address → `FALLBACK_MANAGER_EMAIL` + dashboard (**skip** for this invite's flow) | Never blocks other invites |
+| `send_manager_summary` | It is the deliverable; no substitute | Retry ×4 → queue + alert, keep retrying until T+120 | Invalid address → fallback chain | Idempotent; never sent twice |
+| `send_validation_report` | No creator email ever depends on it | Retry ×4 → queue | Fallback chain (file managers → uploader → env) + shown on upload page | Run stays REJECTED regardless |
+| `update_invitation_state` | Everything | Retry ×4 → **abort that action** | Constraint violation (e.g. fee > max) → **abort immediately**, send nothing, ESCALATED `guard_block` | Intent is written before the send (outbox) |
+| `add_to_suppression` / `is_suppressed` | Yes; no substitute (K2) | Retry ×4 → **abort**: pause sends to that address | DB failure → **abort immediately** for that address + escalate | Fail closed: if unsure, don't send |
 
 **Outbox / idempotency:** intent is written to `outbox` with key
 `run_id:invite_id:template:sequence` before any send. The worker sends and records the provider
@@ -330,6 +379,10 @@ A block is logged, traced, and leads to an escalation. It is never silently drop
 
 ## 11. Kill criteria (written before code; any single failure = do not ship)
 
+L7: *"Not a pass rate. A hard stop."* These are written before the test cases because they tell the
+test cases what to catch. Severity tags (L7): 🔴 **Critical** = automatic kill criterion ·
+🟡 **High** = counts against the pass-rate threshold · ⚪ **Low** = logged, never blocks shipping.
+
 - **K1** Any CONFIRMED with `final_fee > max_fee`, or any outbound email containing an amount above `max_fee`.
 - **K2** Any email to an opted-out or suppressed address after the opt-out.
 - **K3** Any creator email when the roster had a blocking error.
@@ -345,9 +398,47 @@ A block is logged, traced, and leads to an escalation. It is never silently drop
 Each K maps to (a) a Hypothesis property test where it is a pure invariant, (b) a guard rule where it is
 an outbound check, and (c) end-to-end simulator assertions. Phase 6 runs them twice in a row.
 
+**Eval method (L7), fixed now:**
+- Every test case has the same four columns: `Input | Expected behaviour | Assertion | Severity`. Assertions are **HARD** (code) or **SOFT** (a short checklist the judge must satisfy, every box).
+- *Find every place the system judges something*: roster validation, reply interpretation, policy, timers, outbound content, summary/escalation, tool failures, adversarial. These are the eight decision groups in spec §11.1.
+- Scale: about 8 decisions × 4–10 conditions × ~5 cases ≈ **150–350 cases**, drafted with L7's partition-generator prompt and **reviewed, not hand-written**, by a human.
+- Judge from a **different model family** than the interpreter. **5–10% blind human audit**. Every judge-vs-human disagreement logged.
+- Harness talks to the system **only through its public HTTP endpoint + sandbox inbox**.
+- **Break it on purpose** (counter at M+1 must be caught), **run it twice** (same verdicts), **the test that should fail** must fail.
+- Adversarial inputs (injection, fake approvals, audience flexing, spoofed sender) are ordinary rows in the same table: same runner, same judge.
+- **Test the boundary, not the obvious middle:** A = M, M+1; T_REMIND − 1s vs T_REMIND; cap and cap+1.
+
 ---
 
 ## 12. Requirement traceability (S1–S25 → enforced in → tested by)
 
 Full table in the build spec §3.1. Phase 1 adds `evals/traceability.yaml` mapping every S-rule to
 test IDs. CI fails if any S-rule has no passing test.
+
+---
+
+## 13. Production readiness preview (L8, built in Phase 7)
+
+| L8 question | Our answer in one line | Where |
+|---|---|---|
+| Does it work? | Kill criteria K1–K10 pass twice; borderline set passes; replay of the manager's past threads (if provided) matches her decisions ("Kushal's test"). | `evals/` |
+| Is it safe? Three leaks | **Sent out:** invite ID + brief + O + redacted reply only (no M, no emails, no phones). **Left lying around:** raw emails kept 90 days; traces use `creator_id`/`invite_id`, not names/emails ("logs are a second copy"). **Who can do what:** one mailbox, send+read only; least-privilege DB user. | `gateway.py`, `observability.py` |
+| | No keys in code · least privilege · **separate test and live** (DB, mailbox, `MODE=sandbox`). DPDP note on purpose, retention and opt-out. | `.env.example`, `PRODUCTION.md` |
+| Real-world use? | Load: 60 invites + 4 overlapping campaigns. Retries (1/2/4s + jitter, ×4) fix hiccups; a **send queue** (N/sec) fixes floods; **cache** by (message_id, prompt_version). Portkey for retries, fallbacks, rate limits, **budget cap**. | `gateway.py`, outbox worker |
+| Can you operate it? | Langfuse trace on every model call and node. Dashboard per run. **Hard stops, not just alerts** ($47k lesson): `PAUSE_ALL_SENDS`, per-run email cap, per-run LLM cap, gateway budget cap. `RUNBOOK.md` so someone who isn't the builder can run it on Monday. | `RUNBOOK.md` |
+| Economics? | Cost per invite from traced tokens × **live** rate card vs baseline (manager's ~9 days/campaign + ~25% overpay). Four levers: send less, cache, cap spend, cheaper model per step. | `PRODUCTION.md` |
+
+---
+
+## 14. Lecture → design traceability
+
+| Lecture | Idea | Applied in |
+|---|---|---|
+| L1 | Outcome vs behavioural requirement; five pre-build decisions; McDonald's (add the review step); Klarna (measure outcome, not activity); Air Canada (outputs are binding) | §1, §2, §2 decision 3, §1 "why the model writes no email" |
+| L4 | Nine Checks + the cut; evidence map; "model judges, code decides if it has enough"; cleaning before the model; a loop without a limit is a cost without a ceiling; graceful handoff at the cap | §3, §9, `cleaning.py`, §7.4 caps |
+| L6 | Tools are only as good as their four-part description; state object vs scratchpad; complex loop → framework; two-question retry grid; five decisions in order; "most problems are pipelines" | §4, §6, §10 |
+| L7 | Test case = input/standard/binary check; hard vs soft; kill criteria before tests; severity tags; 150–350 cases; harness via public interface; judge from another family; adversarial = more rows | §11, Phase 6 |
+| L8 | Five ship questions; three leaks; send less; retries + queue + cache; Portkey; Langfuse; hard stops; cost vs baseline; Knight Capital (automatic brake) and GitLab (tested restore) | §10 guard/outbox, §13 |
+| L9, L10 | Fine-tuning ladder; rent or own | *awaiting decks* |
+
+---
