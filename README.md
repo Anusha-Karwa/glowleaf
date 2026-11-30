@@ -55,6 +55,33 @@ To use Claude for reading replies, put `ANTHROPIC_API_KEY` in `.env`. Without a 
 deterministic rule-based reader is used. It scores 100% on the labelled set in
 `evals/cases/interpretation.yaml`.
 
+## API for automated testing
+
+`POST /api/process` runs a whole campaign in one request and returns the outcome. The 2-hour
+window is compressed, and nothing is stored between calls. This is the endpoint to point a test
+script at, and it works on Vercel.
+
+| Field (multipart form) | Required | Meaning |
+|---|---|---|
+| `file` | yes | The roster `.xlsx` (sheets `Creators` and `Invitations`, template columns) |
+| `replies` | no | JSON of scripted creator replies, e.g. `{"INV-001": ["My rate is 20k", "ok 14k works"]}`. Reply *n* arrives 5 minutes after the *n*-th email we send that creator. Invitations without replies stay silent. |
+| `uploader_email` | no | Where a rejection goes if the file has no valid manager email |
+
+```bash
+curl -s -X POST https://<your-app>.vercel.app/api/process \
+  -F file=@data/Glowleaf_Input_Template.xlsx \
+  -F 'replies={"INV-001": ["I would do it for 12k"]}'
+```
+
+The response is JSON with `status` (`COMPLETE` or `REJECTED`), `errors`, `warnings`, `summary`
+(`subject` + `body`), `summary_lines`, `invitations` (status, fee, reason), `escalations`, and
+every email sent (`emails`). Bad input (no file, empty file, not Excel, file over 5 MB, malformed
+`replies`) returns a clear error (HTTP 400/413, `{"ok": false, "error": "..."}`) or a `REJECTED`
+report, and the app keeps running.
+
+Other endpoints: `GET /api/health`, `POST /api/upload` (`?confirm=true` to start immediately),
+`GET /api/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/start`.
+
 ## What happens to each invitation
 
 | Creator says | System does | Final status |
