@@ -61,6 +61,7 @@ class Engine:
                                            max_llm_calls=settings.MAX_LLM_CALLS_PER_INVITE,
                                            guard_ctx=self._planning_guard_ctx))
         self._crash_after_provider_send = False   # test hook: simulate a crash mid-send
+        self.auto_creators = True                 # creators with a demand in the roster reply by themselves
 
     # ================================================================ upload / preflight / start
     def upload(self, content: bytes, filename: str, uploader_email: str, confirm: bool = False,
@@ -77,6 +78,7 @@ class Engine:
             res = validate_roster(content, suppressed=self.db.suppressed_emails(), today=now.date())
             run_id = f"run-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
             report = res.to_dict()
+            report["auto_creators"] = res.has_demands
             plan = report.get("partial") or {}
             if not res.ok and skip_incomplete and plan.get("possible"):
                 return self._load_partial(res, report, plan, run_id, filename, uploader_email, now, confirm)
@@ -105,7 +107,7 @@ class Engine:
                         creator_name=cr.name, creator_email=cr.email, niche=cr.niche, campaign=inv.campaign,
                         product=inv.product, deliverables=inv.deliverables, post_deadline=inv.post_deadline,
                         manager_email=inv.manager_email, standard_fee=cr.standard_fee, max_fee=cr.max_fee,
-                        opted_out=cr.email in suppressed,
+                        opted_out=cr.email in suppressed, creator_demand=res.demand_for(inv),
                     )
                     self.db.write_state(c, st, now)
                 self.db.add_event(c, run_id, None, now, "roster_accepted",
@@ -142,7 +144,7 @@ class Engine:
                         creator_name=cr.name, creator_email=cr.email, niche=cr.niche, campaign=inv.campaign,
                         product=inv.product, deliverables=inv.deliverables, post_deadline=inv.post_deadline,
                         manager_email=inv.manager_email, standard_fee=cr.standard_fee, max_fee=cr.max_fee,
-                        opted_out=cr.email in suppressed)
+                        opted_out=cr.email in suppressed, creator_demand=res.demand_for(inv))
                 elif re.fullmatch(r"INV-\d+", inv.invite_id or ""):
                     fees_ok = bool(cr and cr.standard_fee and cr.max_fee and cr.standard_fee <= cr.max_fee)
                     detail = "Not contacted because the roster has missing or invalid data: " + " ".join(plan["skipped"][label])
@@ -215,12 +217,47 @@ class Engine:
     def tick(self) -> None:
         """One scheduler pass: read replies, run timers, retry the outbox, send summaries."""
         with self.lock:
+            if self.auto_creators:
+                self._simulate_creators()
             self.poll_inbox()
             for run in self.db.q("SELECT run_id FROM runs WHERE status IN ('RUNNING','PAUSED')"):
                 self._timers(run["run_id"])
             self.dispatch()
             for run in self.db.q("SELECT run_id FROM runs WHERE status IN ('RUNNING','PAUSED')"):
                 self._check_completion(run["run_id"])
+
+    # ================================================================ automatic creators
+    def _simulate_creators(self) -> None:
+        """Creators with a demand in the roster answer Glowleaf's latest email by themselves.
+        Their replies enter exactly like real emails: cleaned, read, decided by the same rules."""
+        from .creator_sim import REPLY_AFTER_MINUTES, next_reply
+        now = self.clock.now()
+        replies: list[InboundEmail] = []
+        for run in self.db.q("SELECT run_id, report_json FROM runs WHERE status='RUNNING'"):
+            if not json.loads(run["report_json"] or "{}").get("auto_creators"):
+                continue
+            for st in self.db.run_states(run["run_id"]):
+                if st.is_final or st.creator_demand is None:
+                    continue
+                last = self.db.one("SELECT template, approved_amount, subject, provider_message_id, created_at FROM outbox "
+                                   "WHERE run_id=? AND invite_id=? AND kind='creator' AND status='sent' "
+                                   "ORDER BY created_at DESC, rowid DESC LIMIT 1", (run["run_id"], st.invite_id))
+                if last is None or not last["provider_message_id"]:
+                    continue
+                if self.db.one("SELECT 1 FROM inbound WHERE in_reply_to=?", (last["provider_message_id"],)):
+                    continue                                   # already answered this email
+                if now < datetime.fromisoformat(last["created_at"]) + timedelta(minutes=REPLY_AFTER_MINUTES):
+                    continue
+                answered = self.db.one("SELECT COUNT(*) n FROM inbound WHERE run_id=? AND invite_id=? AND sender=?",
+                                       (run["run_id"], st.invite_id, st.creator_email))["n"]
+                text = next_reply(st.creator_demand, last["template"], last["approved_amount"], answered)
+                if text:
+                    replies.append(InboundEmail(message_id=f"<sim-{uuid.uuid4().hex}@creator.simulated>",
+                                                sender=st.creator_email, subject="Re: " + last["subject"], body=text,
+                                                received_at=now, in_reply_to=last["provider_message_id"],
+                                                references=[last["provider_message_id"]]))
+        if replies:
+            self.process_inbound(replies)
 
     # ================================================================ inbound
     def poll_inbox(self) -> None:

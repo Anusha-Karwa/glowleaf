@@ -319,3 +319,6 @@ a.stat.bad:not(.quiet):hover { background: var(--bad-bg); } a.stat.bad:not(.quie
 .fl-where { font-size: 12px; color: var(--muted); }
 .fl-problem { font-weight: 600; }
 .fl-fix { color: var(--good); font-size: 13.5px; }
+
+.auto-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.auto-banner .btn { margin-left: 8px; }

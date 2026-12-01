@@ -18,6 +18,21 @@ from .models import Problem
 CREATOR_COLS = ["creator_id", "name", "email", "niche", "standard_fee", "max_fee"]
 INVITE_COLS = ["invite_id", "creator_id", "campaign", "deliverables", "post_deadline", "manager_email"]
 OPTIONAL_INVITE_COLS = ["product"]
+# Optional test data: what each creator will reply with when creators are simulated. It is read by the
+# creator simulator only; the negotiating side never sees it (it only sees the creators' emails).
+DEMAND_COLS = ["creator_demand", "demand", "creator_ask", "creator_asks", "asked_fee", "ask_fee", "expected_fee",
+               "desired_fee", "demand_fee", "fee_demand", "creator_fee_demand", "quoted_fee", "quote", "creator_quote",
+               "creator_reply", "reply", "creator_response", "response"]
+
+
+def _demand(r: dict) -> Optional[str]:
+    for k in DEMAND_COLS:
+        if k in r and r[k] is not None and _text(r[k]) != "":
+            return _text(r[k])
+    for k in DEMAND_COLS:
+        if k in r:
+            return ""          # the column exists but is empty for this row: the creator never replies
+    return None
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
 INVITE_ID_RE = re.compile(r"^INV-\d+$")
 INVITE_ID_PREFERRED_RE = re.compile(r"^INV-\d{3,}$")
@@ -34,6 +49,8 @@ class CreatorRow:
     niche: Optional[str]
     standard_fee: Optional[int]
     max_fee: Optional[int]
+    demand: Optional[str] = None
+
 
 
 @dataclass
@@ -47,6 +64,7 @@ class InviteRow:
     deliverables: str
     post_deadline: Optional[date]
     manager_email: str
+    demand: Optional[str] = None
 
 
 @dataclass
@@ -61,6 +79,17 @@ class RosterResult:
     @property
     def ok(self) -> bool:
         return not self.errors
+
+    def demand_for(self, inv: "InviteRow") -> Optional[str]:
+        """The creator's demand for this invitation: the Invitations sheet wins over the Creators sheet."""
+        if inv.demand is not None:
+            return inv.demand
+        cr = self.creators.get(inv.creator_id)
+        return cr.demand if cr else None
+
+    @property
+    def has_demands(self) -> bool:
+        return any(self.demand_for(i) is not None for i in self.invitations)
 
     def valid_manager_emails(self) -> list[str]:
         seen: list[str] = []
@@ -237,7 +266,7 @@ def validate_roster(
         std, std_err = _parse_fee(r.get("standard_fee"))
         mx, mx_err = _parse_fee(r.get("max_fee"))
         cr = CreatorRow(rownum, cid, _text(r.get("name")), _text(r.get("email")).lower(),
-                        _text(r.get("niche")) or None, std, mx)
+                        _text(r.get("niche")) or None, std, mx, _demand(r))
         if not cid:
             res.errors.append(Problem(severity="error", sheet="Creators", row=rownum, column="creator_id",
                                       message="creator_id is empty", fix="Give every creator an ID like C001."))
@@ -301,7 +330,7 @@ def validate_roster(
             row=rownum, seq=seq, invite_id=_text(r.get("invite_id")), creator_id=_text(r.get("creator_id")),
             campaign=_text(r.get("campaign")), product=_text(r.get("product")) or None,
             deliverables=_text(r.get("deliverables")), post_deadline=_parse_date(r.get("post_deadline")),
-            manager_email=_text(r.get("manager_email")).lower(),
+            manager_email=_text(r.get("manager_email")).lower(), demand=_demand(r),
         )
         label = inv.invite_id or f"row {rownum}"
         if not inv.invite_id:

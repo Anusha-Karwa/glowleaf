@@ -13,6 +13,7 @@ from typing import Optional
 
 from .engine import Engine
 from .models import InvitationState
+from .creator_sim import describe as describe_demand
 from .money import inr
 
 STATUS = {
@@ -212,6 +213,7 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
             "emails_sent": s.outbound_count, "counter_used": s.counter_used, "clarification_used": s.clarification_used,
             "reminder_sent": s.reminder_sent, "opted_out": s.opted_out, "is_final": s.is_final, "next_step": nxt,
             "manager_email": s.manager_email, "thread": threads[s.invite_id],
+            "demand": s.creator_demand, "demand_text": describe_demand(s.creator_demand),
             "summary_line": f"{s.invite_id} | {s.status} | {s.final_fee if s.status == 'CONFIRMED' else '-'}",
         })
 
@@ -274,6 +276,7 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
         "inbox": inbox,
         "summary": {"subject": summary["subject"], "body": summary["body"], "to": summary["recipient"]} if summary else None,
         "activity": list(reversed(activity)),
+        "auto_creators": bool(report.get("auto_creators")),
         "check": _check_summary(states, report),
         "funnel": _funnel(states),
         "runway": _runway(run, states, outbox, inbound, origin),

@@ -66,7 +66,22 @@ async function api(path, opts = {}) {
 const post = (path, data) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 
 function setNav(name) { document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === name)); }
-function stopAuto() { if (ui.auto) { clearInterval(ui.auto); ui.auto = null; } }
+function stopAuto() { if (ui.auto) { clearInterval(ui.auto); ui.auto = null; } ui.autoRun = false; }
+
+// Creators reply by themselves (from the roster's demand column): move the clock forward in steps
+// so the replies, decisions, runway and charts update live, until every invitation is final.
+async function autoRun() {
+  if (ui.autoRun) return;
+  ui.autoRun = true;
+  const mine = routeId;
+  while (ui.autoRun && mine === routeId && current && current.view.status === "RUNNING") {
+    const step = current.view.minute < 12 ? 2 : 25;
+    await act("/api/campaign/advance", { minutes: step });
+    await new Promise(r => setTimeout(r, 350));
+  }
+  ui.autoRun = false;
+  if (mine === routeId && current && current.view.status === "COMPLETE") { draw(); toast("All creators accounted for. Your summary has been sent."); }
+}
 
 // ------------------------------------------------------------------ router
 let routeId = 0;                         // a page that finishes loading late must not draw over a newer page
@@ -176,6 +191,8 @@ function renderNew(error) {
       <ul class="cols-list"><li><code>creator_id</code> <code>name</code> <code>email</code> <code>niche</code></li><li><code>standard_fee</code>: what Glowleaf normally pays (₹)</li><li><code>max_fee</code>: the most you've approved for them (₹)</li></ul>
       <p style="margin-top:12px"><b>Invitations</b> (one row per invitation in this campaign)</p>
       <ul class="cols-list"><li><code>invite_id</code> (e.g. INV-001) <code>creator_id</code> <code>campaign</code></li><li><code>deliverables</code>: the brief, e.g. "1 Reel and 2 Stories"</li><li><code>post_deadline</code> <code>manager_email</code></li></ul>
+      <p style="margin-top:12px"><b>Optional: <code>creator_demand</code></b> (either sheet)</p>
+      <p class="small muted" style="margin:4px 0 0">If present, creators reply automatically and the negotiation runs by itself. Use a fee (<code>12000</code>), a fee with a minimum (<code>20000, min 14000</code>), <code>yes</code>, <code>no</code>, <code>no reply</code>, <code>stop emailing</code>, or the creator's own words (e.g. <code>Yes, but I need exclusivity</code>).</p>
       <p class="eyebrow" style="margin-top:18px">Samples to try</p>
       <div class="row">
         <button class="btn btn-ghost btn-sm" data-sample="sample_roster.xlsx">1 creator</button>
@@ -337,7 +354,7 @@ function drawCheck(v) {
   ${c.need_fixing ? `<div class="callout warn section"><b>${c.need_fixing} invitation${c.need_fixing === 1 ? " has" : "s have"} missing or invalid data</b> and won't be contacted. We've emailed ${esc(manager)} the list, as the brief requires. <a href="#/c/${esc(v.run_id)}/problems">See what's wrong →</a></div>` : ""}
   ${c.opted_out.length ? `<div class="callout section"><b>${c.opted_out.length}</b> creator${c.opted_out.length === 1 ? " has" : "s have"} asked not to be emailed before (${esc(c.opted_out.join(", "))}) and won't be contacted.</div>` : ""}
   <div class="card section launch-card">
-    <div><h2>Ready when you are</h2><p class="muted" style="margin:6px 0 0">Launching emails each ready creator their standard fee and starts the 2-hour clock. One reminder at 40 minutes; everyone accounted for by minute 110; then one summary to you.</p></div>
+    <div><h2>Ready when you are</h2><p class="muted" style="margin:6px 0 0">Launching emails each ready creator their standard fee and starts the 2-hour clock. One reminder at 40 minutes; everyone accounted for by minute 110; then one summary to you.${v.auto_creators ? " <b>Your file has a creator demand column, so creators will reply automatically and the whole negotiation runs by itself.</b>" : ""}</p></div>
     <button class="btn btn-primary btn-lg" id="launch" ${c.will_contact ? "" : "disabled"}>Launch outreach to ${c.will_contact} creator${c.will_contact === 1 ? "" : "s"}</button>
   </div>
   <div class="section-head section"><h2>Ready to launch (${ready.length})</h2></div>
@@ -353,7 +370,10 @@ function drawCheck(v) {
     await deleteCampaign(current.id); toast("Upload discarded."); location.hash = "#/";
   };
   const go = document.getElementById("launch");
-  if (go) go.onclick = () => act("/api/campaign/start", {}, "Outreach launched: invitations sent.");
+  if (go) go.onclick = async () => {
+    await act("/api/campaign/start", {}, "Outreach launched: invitations sent.");
+    if (current.view.auto_creators && current.view.status === "RUNNING") autoRun();
+  };
 }
 
 // ------------------------------------------------------------------ problems page
@@ -401,7 +421,7 @@ function clockPanel(v) {
       <div class="marker below" style="left:${pct(t.remind + t.giveup)}%">No response · ${t.remind + t.giveup}m</div>
       <div class="marker" style="left:${pct(t.hard_stop)}%">All final · ${t.hard_stop}m</div>
     </div>
-    ${done ? "" : `<p class="muted small" style="margin:0">Sandbox: no real emails are sent and time is simulated. Move the clock forward here, and reply as any creator from their row.</p>`}
+    ${done ? "" : `<p class="muted small" style="margin:0">${v.auto_creators ? "Creators reply automatically from your file; the clock moves forward by itself. You can still move it yourself with these buttons." : "Sandbox: no real emails are sent and time is simulated. Move the clock forward here, and reply as any creator from their row."}</p>`}
   </div>`;
 }
 
@@ -416,6 +436,9 @@ function drawDashboard(v) {
   <p><a href="#/">← Campaigns</a></p>
   <div class="row"><h1>${esc(v.title)}</h1><span class="spacer"></span>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}</div>
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
+  ${v.auto_creators ? `<div class="callout info section auto-banner">${v.status === "RUNNING"
+      ? `<span class="spinner"></span> <span><b>Creators are replying automatically</b> from the demand column in your file. Glowleaf reads each reply and negotiates by the rules; watch the runway and charts update. ${ui.autoRun ? "" : `<button class="btn btn-primary btn-sm" id="resume">Continue automatic run</button>`}</span>`
+      : `<span><b>This campaign ran automatically:</b> each creator replied according to the demand in your file, and Glowleaf negotiated by the rules. Open any creator to read the full conversation.</span>`}</div>` : ""}
   <div class="card runway-card">${runway(v)}${clockPanel(v)}</div>
   <div class="glance3 section">
     <div class="card"><div class="eyebrow">Where everyone is</div><div class="glance-chart">${donut(segs, `${final}/${g.total}`, "accounted for", "Creator statuses")}${legend(segs)}</div></div>
@@ -431,6 +454,8 @@ function drawDashboard(v) {
   document.querySelectorAll("[data-tab]").forEach(x => x.onclick = () => { ui.tab = x.dataset.tab; drawDashboard(current.view); });
   document.querySelectorAll("[data-adv]").forEach(x => x.onclick = () => act("/api/campaign/advance", { minutes: +x.dataset.adv }));
   document.querySelectorAll("[data-goto]").forEach(x => x.onclick = e => { e.preventDefault(); ui.tab = x.dataset.goto; drawDashboard(current.view); window.scrollTo({ top: document.querySelector(".tabs").offsetTop - 70, behavior: "smooth" }); });
+  const resume = document.getElementById("resume");
+  if (resume) resume.onclick = () => autoRun();
   const toend = document.getElementById("toend");
   if (toend) toend.onclick = () => { stopAuto(); act("/api/campaign/advance", { to_end: true }, "Ran to the end of the outreach window."); };
   const auto = document.getElementById("auto");
@@ -466,12 +491,13 @@ function overviewTab(v) {
 
 function creatorTable(list) {
   if (!list.length) return `<div class="card empty">No creators match.</div>`;
-  return `<div class="table-wrap"><table><thead><tr><th>Invite</th><th>Creator</th><th>Status</th><th>Standard / max</th><th>They asked</th><th>Agreed fee</th><th>Emails</th><th>Next</th><th></th></tr></thead><tbody>
+  const auto = current && current.view.auto_creators;
+  return `<div class="table-wrap"><table><thead><tr><th>Invite</th><th>Creator</th><th>Status</th><th>Standard / max</th>${auto ? "<th>Demand (file)</th>" : ""}<th>They asked</th><th>Agreed fee</th><th>Emails</th><th>Next</th><th></th></tr></thead><tbody>
   ${list.map(c => `<tr class="clickable" data-open="${esc(c.invite_id)}">
     <td class="num">${esc(c.invite_id)}</td>
     <td>${esc(c.name)}<span class="sub">${esc(c.niche || "")} · ${esc(c.deliverables)}</span></td>
     <td>${pill(c.status_label, c.tone)}${c.reason ? `<span class="sub">${esc(c.reason)}</span>` : ""}</td>
-    <td class="num">${c.max_fee ? `${inr(c.standard_fee)} / ${inr(c.max_fee)}` : "–"}</td>
+    <td class="num">${c.max_fee ? `${inr(c.standard_fee)} / ${inr(c.max_fee)}` : "–"}</td>${auto ? `<td class="small">${esc(c.demand_text || "–")}</td>` : ""}
     <td class="num">${c.asked ? inr(c.asked) : "–"}</td>
     <td class="num"><b>${c.final_fee ? inr(c.final_fee) : "–"}</b></td>
     <td class="num">${c.emails_sent}</td>
@@ -572,6 +598,7 @@ function openCreator(inv, keepScroll) {
         <div class="fact"><span>Emails sent</span><b>${c.emails_sent} of 5 max</b></div>
         <div class="fact"><span>Used</span><b class="small">${[c.counter_used && "counter-offer", c.clarification_used && "clarification", c.reminder_sent && "reminder"].filter(Boolean).join(", ") || "nothing yet"}</b></div>
       </div>
+      ${c.demand != null ? `<div class="callout info" style="margin-top:14px"><b>Automatic creator</b> (test data from your file): ${esc(c.demand_text || "won't reply")}. Glowleaf never sees this; it only sees the creator's emails.</div>` : ""}
       <h3 style="margin-top:20px">Fee band</h3>
       ${feeBand(c)}
       <h3>Conversation</h3>
@@ -645,7 +672,7 @@ function renderHow() {
   </div>
   <div class="grid g2 section">
     <div class="card"><h2>What you receive</h2><p style="margin-top:8px"><b>ESCALATION [INV-004]</b>: one email per invitation that needs your decision, with the creator's exact words, the fee situation and your options.</p><p><b>Creator outreach summary</b>: once, at the end:</p><div class="email-body mono" style="border:1px solid var(--line);border-radius:10px">INV-001 | CONFIRMED | 12000\nINV-002 | DECLINED | -\nINV-003 | NO_RESPONSE | -\nINV-004 | ESCALATED | -</div><p class="muted small" style="margin-top:8px">If the file is rejected: <b>Roster upload rejected: n problems found</b>, with each problem and how to fix it.</p></div>
-    <div class="card"><h2>About this sandbox</h2><p style="margin-top:8px">No real emails are sent. Every email appears in the dashboard instead, and you play the creators by replying from their conversation. Time is simulated: move the clock forward or press Play. Real use connects a mailbox and runs on the real clock.</p><h3 style="margin-top:14px">For automated testing</h3><p class="small"><code>POST /api/process</code> with form field <code>file</code> (the .xlsx) and optional <code>replies</code> (JSON like <code>{"INV-001": ["I'd do it for 12k"]}</code>) runs a whole campaign in one request and returns the summary, every email and each invitation's status as JSON.</p></div>
+    <div class="card"><h2>About this sandbox</h2><p style="margin-top:8px"><b>Automatic creators:</b> if your file has a <code>creator_demand</code> column, each creator replies by themselves according to it: a fee (<code>12000</code>), a fee with a minimum (<code>20000, min 14000</code>), <code>yes</code>, <code>no</code>, <code>no reply</code>, <code>stop emailing</code>, or their own words. The whole negotiation then runs in seconds. Glowleaf never sees the demand, only the creator's emails.</p><p>No real emails are sent. Every email appears in the dashboard instead. Without a demand column, you play the creators by replying from their conversation. Time is simulated: move the clock forward or press Play. Real use connects a mailbox and runs on the real clock.</p><h3 style="margin-top:14px">For automated testing</h3><p class="small"><code>POST /api/process</code> with form field <code>file</code> (the .xlsx) and optional <code>replies</code> (JSON like <code>{"INV-001": ["I'd do it for 12k"]}</code>) runs a whole campaign in one request and returns the summary, every email and each invitation's status as JSON.</p></div>
   </div></div>`;
 }
 

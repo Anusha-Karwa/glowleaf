@@ -16,7 +16,7 @@ from app.email_provider import SandboxEmailProvider  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.interpreter import RuleInterpreter  # noqa: E402
 
-TEMPLATE = ROOT / "data" / "sample_roster.xlsx"
+TEMPLATE = ROOT / "data" / "plain_roster.xlsx"     # no creator_demand column: creators only reply when a test says so
 
 
 def make_engine(interpreter=None, db_path=":memory:", **overrides):

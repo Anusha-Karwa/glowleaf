@@ -65,6 +65,8 @@ class InvitationState(BaseModel):
     final_fee: Optional[int] = None
     is_final: bool = False
     late_reply_forwarded: bool = False
+    # test data for the creator simulator only (never shown to the negotiating side or the AI)
+    creator_demand: Optional[str] = None
 
     # bookkeeping / caps
     outbound_count: int = 0

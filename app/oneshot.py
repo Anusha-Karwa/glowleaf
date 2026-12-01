@@ -36,6 +36,8 @@ def process(content: bytes, filename: str = "roster.xlsx", uploader_email: str =
         import time
         reader.deadline = time.monotonic() + s.PROCESS_AI_BUDGET_SECONDS
     eng = Engine(s, db, prov, reader, ManualClock(utcnow()), sleep=lambda _: None)
+    # scripted replies (if given) replace the automatic creators driven by the roster's demand column
+    eng.auto_creators = not any(v for v in (replies or {}).values())
     replies = {k.strip().upper(): [r for r in (v if isinstance(v, list) else [v]) if str(r).strip()]
                for k, v in (replies or {}).items()}
 

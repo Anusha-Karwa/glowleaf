@@ -52,6 +52,28 @@ in Postgres and available on any device:
 
 Without a database, each campaign is kept in the browser as a signed snapshot.
 
+## Automatic creators (the `creator_demand` column)
+
+Add an optional `creator_demand` column (to either sheet) and every creator replies **by
+themselves**, so the whole negotiation runs automatically in seconds, in the dashboard and in
+`/api/process`. The demand is used **only to play the creator**. Glowleaf's negotiating side and
+the AI never see it; they see only the creator's emails, exactly as with a real creator.
+
+| `creator_demand` | The creator automatically… |
+|---|---|
+| `12000`, `12k`, `₹12,000` | asks that fee. If it's above the max, they get the one counter-offer and reply "Oh no, this is not possible. I want ₹12,000 only." |
+| `20000, min 14000` | asks ₹20,000 but accepts a counter-offer of ₹14,000 or more |
+| `yes` | accepts the standard fee |
+| `no` | says no thanks |
+| `no reply` or empty | never replies (one reminder, then NO_RESPONSE) |
+| `stop emailing` | asks not to be emailed again |
+| `maybe` | stays unclear (one clarification, then a no) |
+| any other text | sends that text as their reply, e.g. `Yes, but I need 3 months exclusivity` |
+
+Other accepted column names: `demand`, `expected_fee`, `asked_fee`, `creator_ask`, `quote`,
+`creator_reply`. The samples `data/sample_roster.xlsx` and `data/demo_roster_20.xlsx` include
+demands; `data/plain_roster.xlsx` has none (in that case you reply as the creators yourself).
+
 ## What happens to each reply
 
 | Creator says | What happens | Final status |
@@ -81,7 +103,7 @@ summary `Creator outreach summary` is sent exactly once per manager.
 | Form field | Required | Meaning |
 |---|---|---|
 | `file` | yes | The roster `.xlsx`: sheet `Creators` (`creator_id, name, email, niche, standard_fee, max_fee`) and sheet `Invitations` (`invite_id, creator_id, campaign, deliverables, post_deadline, manager_email`) |
-| `replies` | no | JSON of creator replies, e.g. `{"INV-001": ["My rate is 20k", "ok 14k works"]}`. Reply *n* arrives 5 minutes after the *n*-th email we send that creator. Invitations without replies stay silent. |
+| `replies` | no | JSON of creator replies, e.g. `{"INV-001": ["My rate is 20k", "ok 14k works"]}`. Reply *n* arrives 5 minutes after the *n*-th email we send that creator. If given, these replace the automatic creators. Without `replies` and without a `creator_demand` column, creators stay silent. |
 | `uploader_email` | no | Where a rejection goes if the file has no valid manager email |
 
 ```bash

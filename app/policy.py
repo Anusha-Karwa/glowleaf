@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
 
+from .money import inr
 from .models import FINAL_STATUSES, WAITING_STATUSES, Action, Interpretation, InvitationState, SendSpec
 
 ANSWERABLE_TOPICS = {"deadline", "deliverables", "campaign", "product"}
@@ -142,7 +143,7 @@ def decide_reply(
                        updates={"status": "NEGOTIATING", "counter_used": True, "current_offer": M})
         else:
             a = Action(rule="8:final_no", sends=[SendSpec(template="polite_final_no")],
-                       updates=_final("DECLINED", decline_reason=f"asked {asked} after our final offer of {M}"))
+                       updates=_final("DECLINED", decline_reason=f"asked {inr(asked)} after our final offer of {inr(M)}"))
         a.updates.update(updates_ask)
         return a
 
