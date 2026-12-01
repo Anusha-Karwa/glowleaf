@@ -58,7 +58,7 @@ OPT_OUT = _rx(
     r"\b(stop (emailing|e-mailing|mailing|contacting|messaging|sending( me)?( these| emails)?)|unsubscribe|"
     r"remove me|take me off|(don'?t|do not|never) (email|e-mail|contact|message|mail|write to) me|"
     r"no (more|further) (emails?|messages)|opt(ing)?[- ]out|leave me alone|"
-    r"stop sending|lose my (email|number)|mat bhejo|email mat karo|band karo)"
+    r"stop sending|lose my (email|number)|mat bhejo|email mat karo|band karo|opt me out|^\W*stop\W*$)"
 )
 AUTO_REPLY = _rx(
     r"(out of (the )?office|\bOOO\b|auto(matic)?[- ]?(reply|response)|autoreply|"
@@ -75,15 +75,17 @@ OFF_BRIEF = [
     ("deliverable_change", _rx(
         r"\b(instead of|rather than|in place of|only (do|post|make|share)|just (do|post|make)|skip the|without the|drop the|swap (the|it)|"
         r"(one|1|two|2|three|3) (reels?|stor(y|ies)|posts?|videos?) (only|instead)|carousel instead|(youtube|yt) (video|short)s? instead|"
-        r"(add|extra|additional) (a |one |1 )?(reel|story|post|video)|fewer (stories|reels|posts)|reduce the deliverables)")),
+        r"(add|extra|additional) (a |one |1 )?(reel|story|post|video)|fewer (stories|reels|posts)|reduce the deliverables|"
+        r"(add|include|throw in|also do|also make) (a |an |one |1 )?(youtube |yt |extra |bonus |additional |insta(gram)? )?(video|reel|story|post|short)s?)")),
     ("deadline_change", _rx(
         r"\b(extend|extension|push (it|the deadline|the date|back|it back)|postpone|later date|more time|after the deadline|"
         r"(move|shift|change) the (deadline|date|posting date)|deadline .{0,25}flexib\w*|can'?t (post|make it|deliver) (by|before|on time)|"
-        r"cannot (post|make it|deliver) (by|before|on time)|post (it )?(next|in) (month|january|jan|february|feb))")),
+        r"cannot (post|make it|deliver) (by|before|on time)|post (it )?(next|in) (month|january|jan|february|feb)|"
+        r"(extra|additional|more|another) \d+ (days?|weeks?)|\d+ (more|extra) (days?|weeks?)|(only )?post (it )?(only )?after the)")),
     ("payment_terms", _rx(
         r"(?<!\w)(advance\b|in advance|upfront|up front|up-front|payment terms|paid (within|in) \d+|net ?\d{2}\b|before posting|"
         r"\d{2} ?% (now|upfront|advance|before)|half (now|upfront|before|in advance)|\+ ?gst\b|plus gst|excluding gst|excl\.? gst|"
-        r"invoice|payment (schedule|timeline|in instal))")),
+        r"invoice|payment (schedule|timeline|in instal)|(payment|paid|pay me) (within|in) \d+ ?(days?|weeks?)|within \d+ days of (posting|delivery|going live))")),
     ("other", _rx(r"\b(travel (costs?|expenses?)|reimburs\w*|commission|affiliate|discount code|my agency|contract|\bNDA\b|"
                   r"free products? (for|to) my|hamper for)")),
 ]
@@ -91,14 +93,16 @@ DECLINE = _rx(
     r"\b(not interested|not this time|i('ll| will) (have to )?pass|pass on this|have to pass|going to pass|"
     r"can'?t (do|take|commit|make)( it| this)?|cannot (do|take|commit)|won'?t be able|unable to|no,? thanks|no thank you|"
     r"not available|fully booked|too busy|i decline|i'?m declining|declin(e|ing) (this|the)|not for me|not a fit|"
-    r"skip this one|nahi (kar|ho) (paunga|paungi|payega|sakta|sakti)|not possible for me|i'?ll sit this one out)"
+    r"skip this one|nahi (kar|ho) (paunga|paungi|payega|sakta|sakti)|not possible for me|i'?ll sit this one out|"
+    r"(have|need|going|got) to decline|must decline|(thanks|thank you),? but no\b|but no,? thanks|"
+    r"not (doing|taking( on)?) (any )?(new )?(\w+ )?(collabs?|collaborations|brand deals|partnerships)\b)"
 )
 ACCEPT = _rx(
     r"\b(yes|yess+|yeah|yep|yup|sure|absolutely|definitely|happy to|glad to|would love to|i'?d love to|love to|"
     r"count me in|i'?m in\b|sounds (good|great|perfect)|works for me|that works|works\b|deal\b|let'?s do (it|this)|"
     r"agreed|i agree|i accept|accepted|confirm(ed)?\b|okay|ok\b|okk+|done\b|perfect|go ahead|on board|"
     r"haan|ha+n ji|ji haan|chalega|theek hai|thik hai|kar (dunga|dungi|lunga|lungi|denge)|no problem|fine by me|fine with me|"
-    r"i'?m game|lock (it|this) in)"
+    r"i'?m game|lock (it|this) in)(?!\w)"
 )
 HEDGE_STRONG = _rx(r"\b(maybe|might|perhaps|possibly|probably|not sure|depends|depending|tentative(ly)?|i'?ll see|could be)\b")
 HEDGE_SOFT = _rx(
@@ -115,7 +119,7 @@ TOPIC = [
     ("campaign", _rx(r"\b(campaign|launch|brief|about)\b")),
 ]
 COMPETITOR_BEFORE = _rx(
-    r"(offered( me)?|offering( me)?|pays?( me)?|paid( me)?|paying( me)?|gave( me)?|giving( me)?|other brands?|another brand|"
+    r"(offered( me)?|offering( me)?|(?<!^)(?<!\. )pays( me)?|they pay( me)?|paid( me)?|paying( me)?|gave( me)?|giving( me)?|other brands?|another brand|"
     r"competitor|last (brand|campaign)|you('re| are) offering|your offer( of)?|you offered|usually get|they('re| are) giving)\W{0,3}(\w+\W+){0,2}$"
 )
 

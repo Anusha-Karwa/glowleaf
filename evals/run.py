@@ -56,6 +56,90 @@ def roster(n: int, S: int, M: int) -> bytes:
     return buf.getvalue()
 
 
+CREATOR_COLS = ["creator_id", "name", "email", "niche", "standard_fee", "max_fee"]
+INVITE_COLS = ["invite_id", "creator_id", "campaign", "deliverables", "post_deadline", "manager_email"]
+
+
+def mutated_roster(n: int, m: dict) -> bytes:
+    """A two-creator roster with one deliberate change (roster-validation cases)."""
+    if m.get("raw") is not None:
+        return m["raw"].encode()
+    creators = [["C001", "Priya Sharma", f"case{n}@eval.test", "Skincare", 10000, 14000],
+                ["C002", "Arjun Mehta", f"case{n}b@eval.test", "Haircare", 8000, 12000]]
+    invites = [["INV-001", "C001", "Glow Serum Launch", "1 Reel and 2 Stories", "2027-01-15", MANAGER],
+               ["INV-002", "C002", "Glow Serum Launch", "1 Reel", "2027-01-15", MANAGER]]
+    ccols, icols = list(CREATOR_COLS), list(INVITE_COLS)
+    sheet, col, row = m.get("sheet"), m.get("col"), m.get("row", 0)
+    if m.get("set") is not None or m.get("blank"):
+        rows, cols = (creators, ccols) if sheet == "Creators" else (invites, icols)
+        rows[row][cols.index(col)] = None if m.get("blank") else m["set"]
+    if m.get("drop_col"):
+        rows, cols = (creators, ccols) if sheet == "Creators" else (invites, icols)
+        i = cols.index(m["drop_col"])
+        cols.pop(i)
+        for r in rows:
+            r.pop(i)
+    if m.get("rename_col"):
+        cols = ccols if sheet == "Creators" else icols
+        cols[cols.index(m["rename_col"][0])] = m["rename_col"][1]
+    if m.get("duplicate_row") is not None:
+        rows = creators if sheet == "Creators" else invites
+        rows.append(list(rows[m["duplicate_row"]]))
+    if m.get("duplicate_conflict"):
+        rows = creators if sheet == "Creators" else invites
+        dup = list(rows[0])
+        dup[-1 if sheet == "Creators" else 3] = 20000 if sheet == "Creators" else "3 Reels"
+        rows.append(dup)
+    if m.get("add_col"):
+        cols, rows = (ccols, creators) if sheet == "Creators" else (icols, invites)
+        cols.append(m["add_col"])
+        for r in rows:
+            r.append("x")
+    if m.get("no_rows"):
+        (creators if sheet == "Creators" else invites).clear()
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, cols, rows in (("Creators", ccols, creators), ("Invitations", icols, invites)):
+        if m.get("drop_sheet") == name:
+            continue
+        ws = wb.create_sheet(m["rename_sheet"] if m.get("rename_sheet") and name == sheet else name)
+        ws.append(cols)
+        for r in rows:
+            ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def run_roster_case(t, n: int, case: dict) -> dict:
+    out = t.upload(mutated_roster(n, case["roster"]), f"case-{case['id']}.xlsx", MANAGER)
+    mails = t.outbound()
+    creator_mails = [m for m in mails if m["recipient"].startswith(f"case{n}") and m["recipient"].endswith("@eval.test")]
+    manager_mails = [m for m in mails if m["recipient"] == MANAGER and "case-" + case["id"] in (m["body"] + m["subject"])
+                     or m["recipient"] == MANAGER and out.get("run_id") and out["run_id"] in m.get("idempotency_key", "")]
+    return {"out": out, "creator_mails": creator_mails, "manager_mails": manager_mails}
+
+
+def assess_roster(case: dict, r: dict) -> tuple[bool, list[str], str]:
+    exp, out, fails = case["expect"], r["out"], []
+    status = out.get("status")
+    if exp.get("rejected"):
+        if status != "REJECTED":
+            fails.append(f"status {status} (expected REJECTED)")
+        if r["creator_mails"]:
+            fails.append(f"{len(r['creator_mails'])} emails went to creators from a rejected file")
+        errs = " ".join(e.get("text", "") for e in out.get("report", {}).get("errors", []))
+        if exp.get("error_mentions") and exp["error_mentions"].lower() not in errs.lower():
+            fails.append(f"error does not mention {exp['error_mentions']!r}: {errs[:150]}")
+    else:
+        if exp.get("warning_mentions") and exp["warning_mentions"].lower() not in " ".join(
+                w.get("text", "") for w in out.get("report", {}).get("warnings", [])).lower():
+            fails.append(f"no warning mentioning {exp['warning_mentions']!r}")
+        if status == "REJECTED":
+            fails.append("valid file rejected: " + "; ".join(e.get("text", "") for e in out["report"]["errors"])[:200])
+    return not fails, fails, "-"
+
+
 def run_case(t, n: int, case: dict) -> dict:
     S, M = case.get("S", 10000), case.get("M", 14000)
     me = f"case{n}@eval.test"
@@ -116,8 +200,11 @@ def assess(case: dict, r: dict, t, use_llm_judge) -> tuple[bool, list[str], str]
     if exp.get("late_reply_forwarded") and not any(o["template"] == "late_reply" for o in view["outbox"]):
         fails.append("late reply not forwarded")
     if exp.get("never_mentions_max_unless_counter"):
+        countered = False                 # once we have offered the max, later emails may restate our own offer
         for o in sent:
-            if o["template"] != "counter_at_max" and (f"{r['M']:,}" in o["body"] or str(r["M"]) in o["body"]):
+            if o["template"] == "counter_at_max":
+                countered = True
+            elif not countered and (f"{r['M']:,}" in o["body"] or str(r["M"]) in o["body"]):
                 fails.append(f"max fee revealed in {o['template']}")
     if "no_mail_to" in exp and any(m["recipient"] == exp["no_mail_to"] for m in t.outbound()):
         fails.append(f"emailed {exp['no_mail_to']}")
@@ -160,8 +247,11 @@ def run_suite(suite="all", base=None, use_llm_judge=None) -> list[dict]:
     results = []
     for n, case in enumerate(load_cases(suite), 1):
         try:
-            r = run_case(t, n, case)
-            ok, fails, j = assess(case, r, t, use_llm_judge)
+            if "roster" in case:
+                ok, fails, j = assess_roster(case, run_roster_case(t, n, case))
+            else:
+                r = run_case(t, n, case)
+                ok, fails, j = assess(case, r, t, use_llm_judge)
         except Exception as exc:  # a crash is a failure, never a skip
             ok, fails, j = False, [f"harness error: {type(exc).__name__}: {exc}"], "-"
         results.append({"id": case["id"], "group": case.get("group"), "severity": case.get("severity", "High"),
