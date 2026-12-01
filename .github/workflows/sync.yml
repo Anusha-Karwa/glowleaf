@@ -1,0 +1,20 @@
+name: Check creator replies
+# Live email: read the reply inbox and move running campaigns forward (replies, reminders,
+# NO_RESPONSE, the summary) even when nobody has the dashboard open.
+# GitHub runs scheduled jobs roughly every 5 minutes (it can be a few minutes late when busy).
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the inbox and advance running campaigns
+        run: |
+          for i in 1 2 3; do
+            if curl -fsS --max-time 120 https://glowleaf-zeta.vercel.app/api/sync; then exit 0; fi
+            sleep 10
+          done
+          exit 1
