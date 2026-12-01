@@ -14,8 +14,15 @@ const store = {
   set(k, v) { mem[k] = v; try { localStorage.setItem(k, v); } catch { /* full or blocked: memory only */ } },
   del(k) { delete mem[k]; try { localStorage.removeItem(k); } catch {} },
 };
+let STORAGE = "browser";             // "database" when the server has Neon configured (see /api/config)
 const index = () => { try { return JSON.parse(store.get("gl.index") || "[]"); } catch { return []; } };
+async function listCampaigns() {
+  if (STORAGE === "database") return (await api("/api/campaigns")).campaigns.map(c => ({ ...c, status_label: STATUS_LABEL[c.status] || c.status }));
+  return index();
+}
+const STATUS_LABEL = { PREFLIGHT: "Ready to launch", RUNNING: "Outreach running", PAUSED: "Paused", REJECTED: "File rejected", COMPLETE: "Complete" };
 function saveCampaign(id, snapshot, view) {
+  if (STORAGE === "database") return;   // the server already saved it
   store.set("gl.snap." + id, snapshot);
   store.set("gl.view." + id, JSON.stringify(view));
   const list = index().filter(c => c.id !== id);
@@ -23,12 +30,17 @@ function saveCampaign(id, snapshot, view) {
                  groups: view.groups, committed: view.budget.committed, updated: new Date().toISOString() });
   store.set("gl.index", JSON.stringify(list.slice(0, 30)));
 }
-function loadCampaign(id) {
+async function loadCampaign(id) {
+  if (STORAGE === "database") {
+    try { const r = await api("/api/campaigns/" + encodeURIComponent(id)); return { snapshot: null, view: r.view }; }
+    catch { return null; }
+  }
   const snap = store.get("gl.snap." + id), v = store.get("gl.view." + id);
   if (!snap || !v) return null;
   try { return { snapshot: snap, view: JSON.parse(v) }; } catch { return null; }
 }
-function deleteCampaign(id) {
+async function deleteCampaign(id) {
+  if (STORAGE === "database") { try { await api("/api/campaigns/" + encodeURIComponent(id), { method: "DELETE" }); } catch (e) { toast(e.message); } return; }
   store.del("gl.snap." + id); store.del("gl.view." + id);
   store.set("gl.index", JSON.stringify(index().filter(c => c.id !== id)));
 }
@@ -72,8 +84,9 @@ window.addEventListener("hashchange", route);
 // ------------------------------------------------------------------ home
 const LEAF_ART = `<svg class="hero-art" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="92" fill="currentColor" opacity=".07"/><path d="M100 178c-6-40 6-80 46-120 9-9 21-16 30-19 3 35-8 72-33 97-13 14-28 22-43 26Z" fill="currentColor" opacity=".85"/><path d="M98 178c-33-8-61-37-68-77-2-14-2-28 0-42 28 10 51 29 63 55 9 18 11 40 5 64Z" fill="currentColor" opacity=".45"/><path d="M99 178c2-32 16-65 44-96" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" opacity=".8"/></svg>`;
 
-function renderHome() {
-  const list = index();
+async function renderHome() {
+  let list = [];
+  try { list = await listCampaigns(); } catch (e) { toast(e.message); }
   const cards = list.map(c => {
     const g = c.groups || {}; const t = g.total || 1;
     const seg = (n, cls) => n ? `<span class="${cls}" style="width:${(n / t) * 100}%"></span>` : "";
@@ -108,7 +121,7 @@ function renderHome() {
     <div class="section-head"><h2>Your campaigns</h2>${list.length ? `<a class="btn btn-ghost btn-sm" href="#/new">+ New campaign</a>` : ""}</div>
     ${list.length ? `<div class="grid g3">${cards}</div>` :
       `<div class="card empty"><h3>No campaigns yet</h3><p>Start one with your roster, or try the 20-creator sample to see every kind of reply.</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`}
-    <p class="muted small" style="margin-top:12px">Campaigns are kept in this browser.</p>
+    <p class="muted small" style="margin-top:12px">${STORAGE === "database" ? "Campaigns are saved in the Glowleaf database, so they're available on any device." : "Campaigns are kept in this browser."}</p>
   </section>`;
   document.getElementById("try-sample").onclick = () => checkSample("demo_roster_20.xlsx");
 }
@@ -189,9 +202,10 @@ async function checkFile(f, uploader) {
 // ------------------------------------------------------------------ campaign
 let current = null;   // { id, snapshot, view }
 
-function renderCampaign(id) {
-  const c = loadCampaign(id);
-  if (!c) { $app.innerHTML = `<div class="card empty"><h2>Campaign not found in this browser</h2><p>Campaigns are kept in the browser where they were created.</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`; return; }
+async function renderCampaign(id) {
+  $app.innerHTML = `<div class="card empty"><span class="spinner"></span> Loading campaign…</div>`;
+  const c = await loadCampaign(id);
+  if (!c) { $app.innerHTML = `<div class="card empty"><h2>Campaign not found</h2><p>${STORAGE === "database" ? "It may have been deleted." : "Campaigns are kept in the browser where they were created."}</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`; return; }
   current = { id, ...c };
   draw();
 }
@@ -200,12 +214,16 @@ async function act(path, data, okMsg) {
   if (ui.busy) return;
   ui.busy = true; document.body.classList.add("busy");
   try {
-    const r = await post(path, { snapshot: current.snapshot, ...data });
+    const r = await post(path, { ...(STORAGE === "database" ? { id: current.id } : { snapshot: current.snapshot }), ...data });
     current.snapshot = r.snapshot; current.view = r.view;
     saveCampaign(current.id, r.snapshot, r.view);
     draw();
     if (okMsg) toast(okMsg);
-  } catch (e) { toast(e.message); stopAuto(); draw(); }
+  } catch (e) {
+    toast(e.message); stopAuto();
+    if (STORAGE === "database") { const fresh = await loadCampaign(current.id); if (fresh) current.view = fresh.view; }
+    draw();
+  }
   finally { ui.busy = false; document.body.classList.remove("busy"); }
 }
 
@@ -232,7 +250,7 @@ function drawRejected(v) {
   ${mail ? `<div class="section"><h2>Email sent to ${esc(mail.to)}</h2><p class="muted small">The brand manager is told clearly what's wrong.</p>${emailCard(mail)}</div>` :
            `<div class="callout warn section">No valid manager or uploader email was found, so the problems are shown here only.</div>`}
   <div class="row section"><a class="btn btn-primary" href="#/new">Upload a corrected file</a><button class="btn btn-ghost" id="del">Remove from list</button></div>`;
-  document.getElementById("del").onclick = () => { deleteCampaign(current.id); location.hash = "#/"; };
+  document.getElementById("del").onclick = async () => { await deleteCampaign(current.id); location.hash = "#/"; };
 }
 
 function drawReview(v) {
@@ -544,4 +562,7 @@ function renderHow() {
   </div></div>`;
 }
 
-route();
+(async () => {
+  try { STORAGE = (await api("/api/config")).storage || "browser"; } catch { STORAGE = "browser"; }
+  route();
+})();

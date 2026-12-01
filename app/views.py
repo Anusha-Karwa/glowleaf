@@ -268,4 +268,7 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
         "inbox": inbox,
         "summary": {"subject": summary["subject"], "body": summary["body"], "to": summary["recipient"]} if summary else None,
         "activity": list(reversed(activity)),
+        "all_emails": [{"at": o["created_at"], "to": o["recipient"], "kind": o["kind"], "template": o["template"],
+                        "invite_id": o["invite_id"], "subject": o["subject"], "body": o["body"], "status": o["status"]}
+                       for o in outbox],
     }

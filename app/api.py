@@ -31,6 +31,7 @@ from .engine import Engine
 from .interpreter import make_interpreter
 from . import snapshot
 from .oneshot import process as process_oneshot
+from .store import ConflictError, StoreError, make_store
 from .views import campaign_view
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -74,8 +75,12 @@ def build_engine(settings: Optional[Settings] = None) -> Engine:
     return Engine(s, db, make_provider(s, db), make_interpreter(s), clock)
 
 
-def create_app(engine: Optional[Engine] = None) -> FastAPI:
+_DEFAULT_STORE = object()
+
+
+def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI:
     eng = engine or build_engine()
+    store = make_store() if store is _DEFAULT_STORE else store   # None = campaigns kept in the browser
     stop = threading.Event()
 
     def worker():
@@ -119,6 +124,14 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
         if exc.status_code == 404 and not request.url.path.startswith(("/api", "/sandbox")):
             return HTMLResponse("<!doctype html><meta http-equiv='refresh' content='0;url=/'><a href='/'>Go to the dashboard</a>", status_code=404)
         return _err(exc.status_code, str(exc.detail))
+
+    @app.exception_handler(ConflictError)
+    async def _conflict(request: Request, exc: ConflictError):
+        return _err(409, str(exc))
+
+    @app.exception_handler(StoreError)
+    async def _store_down(request: Request, exc: StoreError):
+        return _err(503, str(exc))
 
     @app.exception_handler(Exception)
     async def _unexpected(request: Request, exc: Exception):
@@ -182,11 +195,24 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
     # ------------------------------------------------------------------ campaign API used by the dashboard
-    # Each call carries the campaign snapshot and returns the updated snapshot + the full view.
-    def _respond(engine, run_id: str) -> dict:
-        return {"ok": True, "snapshot": snapshot.dump(engine), "view": campaign_view(engine, run_id)}
+    # With a database (Neon), the request names the campaign by id and it is loaded and saved there.
+    # Without one, each call carries a signed snapshot of the campaign and gets the updated one back.
+    def _respond(engine, run_id: str, version=None, new: bool = False) -> dict:
+        view = campaign_view(engine, run_id)
+        if store is not None:
+            store.save(run_id, snapshot.state_bytes(engine), view, None if new else version)
+            return {"ok": True, "id": run_id, "storage": "database", "view": view}
+        return {"ok": True, "id": run_id, "storage": "browser", "snapshot": snapshot.dump(engine), "view": view}
 
     def _load(body: dict):
+        if store is not None:
+            cid = str(body.get("id") or "")
+            got = store.get(cid) if cid else None
+            if got is None:
+                raise HTTPException(404, "Campaign not found. It may have been deleted.")
+            state, version, _ = got
+            engine = snapshot.new_engine(eng.s, state)
+            return engine, cid, version
         try:
             engine = snapshot.load(str(body.get("snapshot") or ""), eng.s)
         except snapshot.SnapshotError as exc:
@@ -194,7 +220,34 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
         run = engine.db.one("SELECT run_id FROM runs ORDER BY uploaded_at DESC LIMIT 1")
         if run is None:
             raise HTTPException(400, "This campaign has no roster. Please upload one again.")
-        return engine, run["run_id"]
+        return engine, run["run_id"], None
+
+    @app.get("/api/config")
+    def config():
+        return {"ok": True, "storage": "database" if store is not None else "browser"}
+
+    @app.get("/api/campaigns")
+    def campaigns_list():
+        if store is None:
+            return {"ok": True, "storage": "browser", "campaigns": []}
+        return {"ok": True, "storage": "database", "campaigns": store.list()}
+
+    @app.get("/api/campaigns/{cid}")
+    def campaign_get(cid: str):
+        if store is None:
+            raise HTTPException(404, "Campaigns are kept in the browser (no database configured).")
+        got = store.get(cid)
+        if got is None:
+            raise HTTPException(404, "Campaign not found.")
+        return {"ok": True, "id": cid, "storage": "database", "view": got[2]}
+
+    @app.delete("/api/campaigns/{cid}")
+    def campaign_delete(cid: str):
+        if store is None:
+            raise HTTPException(404, "No database configured.")
+        if not store.delete(cid):
+            raise HTTPException(404, "Campaign not found.")
+        return {"ok": True}
 
     async def _json(request: Request) -> dict:
         try:
@@ -211,21 +264,21 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
         content, name = await _read_upload(file)
         engine = snapshot.new_engine(eng.s)
         out = engine.upload(content, name, uploader_email)
-        return _respond(engine, out["run_id"])
+        return _respond(engine, out["run_id"], new=True)
 
     @app.post("/api/campaign/start")
     async def campaign_start(request: Request):
-        engine, run_id = _load(await _json(request))
+        engine, run_id, version = _load(await _json(request))
         if engine.db.run(run_id)["status"] != "PREFLIGHT":
             raise HTTPException(400, "This campaign has already started or was rejected.")
         engine.start(run_id)
-        return _respond(engine, run_id)
+        return _respond(engine, run_id, version)
 
     @app.post("/api/campaign/reply")
     async def campaign_reply(request: Request):
         """Sandbox: play a creator replying to the latest email they received."""
         body = await _json(request)
-        engine, run_id = _load(body)
+        engine, run_id, version = _load(body)
         inv = str(body.get("invite_id") or "")
         text = str(body.get("text") or "").strip()
         if not text:
@@ -246,16 +299,16 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
                                         now=engine.clock.now(), in_reply_to=last["provider_message_id"])
         engine.clock.advance(minutes=1)
         engine.tick()
-        return _respond(engine, run_id)
+        return _respond(engine, run_id, version)
 
     @app.post("/api/campaign/advance")
     async def campaign_advance(request: Request):
         """Sandbox: move the campaign clock forward (minutes), or to the end of the window."""
         body = await _json(request)
-        engine, run_id = _load(body)
+        engine, run_id, version = _load(body)
         run = engine.db.run(run_id)
         if run["status"] not in ("RUNNING", "PAUSED"):
-            return _respond(engine, run_id)
+            return _respond(engine, run_id, version)
         to_end = bool(body.get("to_end"))
         try:
             minutes = 999 if to_end else max(1, min(120, int(body.get("minutes") or 1)))
@@ -266,7 +319,7 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
             engine.tick()
             if engine.db.run(run_id)["status"] == "COMPLETE":
                 break
-        return _respond(engine, run_id)
+        return _respond(engine, run_id, version)
 
     # ------------------------------------------------------------------ JSON API
     @app.post("/api/upload")

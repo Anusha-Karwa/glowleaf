@@ -47,11 +47,16 @@ def new_engine(settings: Optional[Settings] = None, data: Optional[bytes] = None
                   sleep=lambda _: None)
 
 
-def dump(engine: Engine) -> str:
+def state_bytes(engine: Engine) -> bytes:
+    """The engine's whole state (database + mailbox + clock) as raw bytes."""
     with engine.db.tx() as c:
         c.execute("INSERT INTO meta (key, value) VALUES ('clock', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   (engine.clock.now().isoformat(),))
-    raw = zlib.compress(engine.db.to_bytes(), 9)
+    return engine.db.to_bytes()
+
+
+def dump(engine: Engine) -> str:
+    raw = zlib.compress(state_bytes(engine), 9)
     sig = hmac.new(_secret(), raw, hashlib.sha256).digest()[:16]
     return base64.urlsafe_b64encode(sig + raw).decode()
 

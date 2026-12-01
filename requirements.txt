@@ -1,10 +1,12 @@
+PyYAML==6.0.4
 anthropic==2.14.0
 email-validator==2.4.0
 fastapi==0.165.0
 httpx==0.29.0
 langgraph==1.2.24
 openpyxl==3.1.5
+psycopg-binary==3.3.9
+psycopg==3.3.9
 pydantic==2.14.4
 python-multipart==0.0.34
-PyYAML==6.0.4
 uvicorn==0.55.0
