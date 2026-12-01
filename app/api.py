@@ -420,7 +420,7 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "interpreter": getattr(eng.interpreter, "name", "?"), "mode": eng.s.MODE,
+        return {"ok": True, "interpreter": getattr(eng.interpreter, "name", "?"), "mode": eng.s.MODE, "email": "live" if live else "sandbox", "storage": "database" if store is not None else "browser",
                 "vercel": ON_VERCEL}
 
     @app.post("/api/runs/{run_id}/start")
