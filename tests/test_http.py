@@ -60,13 +60,16 @@ def test_campaign_advance_reaches_the_end_and_explains_timeouts():
         assert any("No reply 35 minutes after the reminder" in a["text"] for a in v["activity"])
 
 
-def test_rejected_file_in_the_dashboard():
+def test_file_with_problems_in_the_dashboard_launches_only_complete_rows():
     c, e = client()
     with c:
         broken = (TEMPLATE.parent / "broken_roster.xlsx").read_bytes()
         v = c.post("/api/campaign/check", files={"file": ("b.xlsx", broken)}).json()["view"]
-        assert v["status"] == "REJECTED" and len(v["errors"]) == 4 and v["creators"] == []
-        assert v["inbox"][0]["subject"] == "Roster upload rejected: 4 problems found"
+        assert v["status"] == "PREFLIGHT"
+        assert v["check"]["ready"] == 1 and v["check"]["need_fixing"] == 3 and v["check"]["problem_count"] == 4
+        assert [g["invite_id"] for g in v["check"]["problems"]] == ["INV-002", "INV-003", "INV-004"]
+        assert v["inbox"][0]["subject"] == "Roster check: 4 problems found"           # manager told clearly
+        assert not [m for m in v["all_emails"] if m["kind"] == "creator"]               # nothing to creators yet
 
 
 def test_campaign_api_rejects_bad_requests_cleanly():

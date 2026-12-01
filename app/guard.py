@@ -17,6 +17,7 @@ MANAGER_SUBJECTS = [
     re.compile(r"^ESCALATION \[INV-\d+\]$"),
     re.compile(r"^Creator outreach summary$"),
     re.compile(r"^Roster upload rejected: \d+ problems? found$"),
+    re.compile(r"^Roster check: \d+ problems? found$"),
     re.compile(r"^\[INV-\d+\] Late reply after summary$"),
     re.compile(r"^Creator outreach paused: action needed \(run [\w-]+\)$"),
 ]

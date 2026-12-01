@@ -17,32 +17,28 @@ def client():
     return TestClient(create_app(make_engine(WORKER_ENABLED=False, CLOCK="manual"), store=None))
 
 
-def test_reject_first_then_continue_with_complete_invitations_only():
+def test_check_then_launch_only_the_complete_invitations():
     with client() as c:
         j = c.post("/api/campaign/check", files={"file": ("b.xlsx", BROKEN)}, data={"uploader_email": "boss@glowleaf.in"}).json()
         v = j["view"]
-        assert v["status"] == "REJECTED" and len(v["errors"]) == 4
-        assert v["partial"]["possible"] and v["partial"]["clean"] == ["INV-001"]
-        assert sorted(v["partial"]["skipped"]) == ["INV-002", "INV-003", "INV-004"]
-        assert all(m["subject"].startswith("Roster upload rejected") for m in v["inbox"])   # told first, as the brief says
-        j = c.post("/api/campaign/proceed", json={"snapshot": j["snapshot"]}).json()
-        v = j["view"]
-        assert v["status"] == "PREFLIGHT" and v["inbox"] == []                         # nothing sent yet
+        assert v["status"] == "PREFLIGHT" and v["check"]["ready"] == 1 and v["check"]["need_fixing"] == 3
+        assert [m["subject"] for m in v["inbox"]] == ["Roster check: 4 problems found"]       # told first, as the brief says
+        assert "will NOT be contacted: INV-002, INV-003, INV-004" in v["inbox"][0]["body"]
         assert [x["invite_id"] for x in v["preview"]["skipped_missing_data"]] == ["INV-002", "INV-003", "INV-004"]
-        assert v["preview"]["will_contact"] == 1
         j = c.post("/api/campaign/start", json={"snapshot": j["snapshot"]}).json()
+        assert [r["state"] for r in j["view"]["runway"]][:2] == ["done", "done"]
         j = c.post("/api/campaign/reply", json={"snapshot": j["snapshot"], "invite_id": "INV-001", "text": "I'd do it for 12k"}).json()
         v = j["view"]
-        assert v["status"] == "COMPLETE"
+        assert v["status"] == "COMPLETE" and v["runway"][-1]["state"] == "done"
         assert v["summary"]["body"].splitlines() == ["INV-001 | CONFIRMED | 12000", "INV-002 | ESCALATED | -",
                                                      "INV-003 | ESCALATED | -", "INV-004 | ESCALATED | -"]
         assert all(SUMMARY_RE.match(x) for x in v["summary"]["body"].splitlines())
-        creator_mails = [e for e in v["all_emails"] if e["kind"] == "creator"]
-        assert {e["invite_id"] for e in creator_mails} == {"INV-001"}                  # skipped ones never emailed
+        assert {e["invite_id"] for e in v["all_emails"] if e["kind"] == "creator"} == {"INV-001"}
         skipped = [x for x in v["creators"] if x["invite_id"] != "INV-001"]
         assert all(x["status_label"] == "Missing data: not contacted" and x["emails_sent"] == 0 for x in skipped)
-        # INV-003 had no manager email: it reports to the file's valid manager instead
         assert {x["manager_email"] for x in v["creators"]} == {"manager@example.com"}
+        assert v["funnel"] == {"invited": 1, "replied": 1, "agreed": 1, "total": 1}
+        assert v["fees"][0]["final_fee"] == 12000
 
 
 def test_whole_file_problems_cannot_be_skipped():
@@ -53,6 +49,7 @@ def test_whole_file_problems_cannot_be_skipped():
     wb.save(buf)
     with client() as c:
         j = c.post("/api/campaign/check", files={"file": ("x.xlsx", buf.getvalue())}).json()
+        assert j["view"]["status"] == "REJECTED"
         assert j["view"]["partial"]["possible"] is False and "whole file" in j["view"]["partial"]["why_not"]
         r = c.post("/api/campaign/proceed", json={"snapshot": j["snapshot"]})
         assert r.status_code == 400

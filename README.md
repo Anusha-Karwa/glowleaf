@@ -28,13 +28,16 @@ INV-004 | ESCALATED | -
 ## Using the app
 
 1. **Campaigns** lists every campaign, with progress and budget at a glance.
-2. **New campaign**: upload the roster, or a sample (1 creator, 20 creators, or a file with mistakes). The whole file is checked first. If anything is wrong, you see every problem with its sheet, row, column and fix, the manager is emailed the same list, and **no creator is contacted**.
-3. **Review**: each creator with their standard fee and approved maximum, the budget range, and the exact first email. Nothing has been sent yet.
-4. **Launch & track**: invitations go out and the 2-hour clock starts. The dashboard shows:
-   - who is confirmed, in conversation, needs your decision, declined or silent;
-   - the budget committed, and a check that no deal is above its approved max;
-   - each creator's full conversation, with every decision explained in plain English;
-   - your inbox (escalations and the one summary), and an activity log.
+2. **New campaign**: drag in the roster (or try a sample: 1 creator, 20 creators, or a file with mistakes).
+3. **Check results** opens straight away. A chart and headline show how many invitations are **ready** and how many **need fixing**, with the budget range and the ready creators. The manager is emailed the list of problems, and nothing goes to any creator yet.
+4. **What needs fixing** (a separate page) lists every invitation that can't go ahead, with each problem's sheet, row and column and how to fix it. Those invitations are never contacted; they appear in the summary as ESCALATED. If the file itself is unusable (a missing sheet or column), nothing can be launched and the page says why.
+5. **Launch outreach to N creators** (one click) emails the ready creators and starts the 2-hour clock.
+6. **The dashboard** shows, in one look:
+   - a **runway**: Roster checked → Invites sent → Replies in → Everyone accounted for → Summary sent, with live counts;
+   - a **status donut**: confirmed, in conversation, needs you, declined, no response;
+   - an **outreach funnel**: invited → replied → agreed, with reply and agreement rates;
+   - a **budget meter**: committed so far against the standard total and the ceiling, and the deals-above-max check;
+   - **agreed fees against their approved ranges**, the one summary email, the cards that need your decision, and every creator's conversation with each decision explained.
 
 **Sandbox.** No real emails are sent; every email appears in the dashboard. You play the
 creators by replying from their conversation (with ready-made replies to try), and you move the

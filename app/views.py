@@ -274,7 +274,85 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
         "inbox": inbox,
         "summary": {"subject": summary["subject"], "body": summary["body"], "to": summary["recipient"]} if summary else None,
         "activity": list(reversed(activity)),
+        "check": _check_summary(states, report),
+        "funnel": _funnel(states),
+        "runway": _runway(run, states, outbox, inbound, origin),
+        "fees": [{"invite_id": s.invite_id, "name": s.creator_name, "standard_fee": s.standard_fee, "max_fee": s.max_fee,
+                  "final_fee": s.final_fee, "asked": s.creator_asked_fee} for s in confirmed],
         "all_emails": [{"at": o["created_at"], "to": o["recipient"], "kind": o["kind"], "template": o["template"],
                         "invite_id": o["invite_id"], "subject": o["subject"], "body": o["body"], "status": o["status"]}
                        for o in outbox],
     }
+
+
+def _real(states):
+    return [s for s in states if s.escalation_reason != "missing_data"]
+
+
+def _check_summary(states, report: dict) -> dict:
+    """What the roster check found: how many invitations are ready, how many need fixing, and why."""
+    skipped = report.get("skipped") or {}
+    by_id = {s.invite_id: s for s in states}
+    problems = []
+    for label, texts in skipped.items():
+        st = by_id.get(label)
+        items = []
+        for t in texts:
+            where, _, rest = t.partition(": ")
+            msg, _, fix = rest.partition(" Fix: ")
+            items.append({"where": where, "problem": msg.rstrip("."), "fix": fix})
+        problems.append({"invite_id": label, "creator": st.creator_name if st else None, "items": items})
+    errors = report.get("errors") or []
+    file_level = [e for e in errors if not (e.get("row") and e.get("sheet") in ("Creators", "Invitations"))] if not report.get("ok") else []
+    if report.get("partial") and report["partial"].get("possible"):
+        file_level = []
+    ready = [s for s in _real(states)]
+    return {
+        "ready": len(ready),
+        "ready_ids": [s.invite_id for s in ready],
+        "will_contact": sum(1 for s in ready if not s.opted_out),
+        "opted_out": [s.invite_id for s in ready if s.opted_out],
+        "need_fixing": len(skipped) if skipped else (len({(e.get("sheet"), e.get("row")) for e in errors}) if not report.get("ok") else 0),
+        "problems": problems,
+        "file_level": file_level,
+        "problem_count": len(errors),
+        "warnings": report.get("warnings") or [],
+    }
+
+
+def _funnel(states) -> dict:
+    real = [s for s in _real(states) if not (s.opted_out and s.outbound_count == 0)]
+    return {
+        "invited": sum(1 for s in real if s.outbound_count > 0),
+        "replied": sum(1 for s in real if s.creator_ever_replied),
+        "agreed": sum(1 for s in real if s.status == "CONFIRMED"),
+        "total": len(real),
+    }
+
+
+def _runway(run, states, outbox, inbound, origin) -> list[dict]:
+    """The campaign's stages, in order, each done / active / waiting, with a count."""
+    real = _real(states)
+    n = len(real)
+    invited = sum(1 for s in real if s.outbound_count > 0)
+    replied = sum(1 for s in real if s.creator_ever_replied)
+    final = sum(1 for s in real if s.is_final)
+    summary = next((o for o in outbox if o["template"] == "summary" and o["status"] == "sent"), None)
+    started = run["started_at"] is not None
+    skipped = len(states) - n
+
+    def st(done, active):
+        return "done" if done else ("active" if active else "waiting")
+
+    return [
+        {"key": "checked", "label": "Roster checked", "detail": f"{n} ready" + (f" · {skipped} skipped" if skipped else ""),
+         "state": "done"},
+        {"key": "invited", "label": "Invites sent", "detail": f"{invited} of {n}" if started else "waiting for launch",
+         "state": st(started and invited >= n - sum(1 for s in real if s.opted_out), started)},
+        {"key": "replies", "label": "Replies in", "detail": f"{replied} of {n} replied" if started else "–",
+         "state": st(started and final == n, started and replied > 0)},
+        {"key": "final", "label": "Everyone accounted for", "detail": f"{final} of {n} final" if started else "–",
+         "state": st(started and final == n, started and final > 0)},
+        {"key": "summary", "label": "Summary sent", "detail": "sent to you" if summary else "when all are final",
+         "state": st(bool(summary), False)},
+    ]

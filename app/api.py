@@ -270,7 +270,10 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
             with engine.db.tx() as c:
                 for email, reason in store.do_not_contact():
                     c.execute("INSERT OR IGNORE INTO suppression (email, reason, created_at) VALUES (?,?,?)", (email, reason, now))
-        out = engine.upload(content, name, uploader_email)
+        try:
+            out = engine.upload(content, name, uploader_email, skip_incomplete=True)
+        except ValueError:            # nobody to report to: fall back to the strict path
+            out = engine.upload(content, name, uploader_email)
         if out["status"] == "REJECTED":
             # keep the file so the manager can choose to continue with the complete invitations
             import base64

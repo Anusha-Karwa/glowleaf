@@ -82,8 +82,13 @@ def test_advance_to_end_and_delete(client):
 
 def test_rejected_roster_is_stored_too(client):
     c, store, url = client
-    broken = (TEMPLATE.parent / "broken_roster.xlsx").read_bytes()
-    j = c.post("/api/campaign/check", files={"file": ("b.xlsx", broken)}).json()
+    from openpyxl import Workbook
+    import io
+    wb = Workbook()
+    wb.active.title = "Creators"                     # no Invitations sheet: a whole-file problem
+    buf = io.BytesIO()
+    wb.save(buf)
+    j = c.post("/api/campaign/check", files={"file": ("x.xlsx", buf.getvalue())}).json()
     assert j["view"]["status"] == "REJECTED"
     assert c.get("/api/campaigns").json()["campaigns"][0]["status"] == "REJECTED"
 
@@ -127,12 +132,11 @@ def test_opt_out_carries_over_to_every_later_campaign(client):
     assert not [e for e in v["all_emails"] if e["kind"] == "creator"]
 
 
-def test_continue_with_complete_invitations_in_database_mode(client):
+def test_file_with_problems_in_database_mode(client):
     c, store, url = client
     broken = (TEMPLATE.parent / "broken_roster.xlsx").read_bytes()
-    old = c.post("/api/campaign/check", files={"file": ("b.xlsx", broken)}).json()
-    assert old["view"]["status"] == "REJECTED"
-    new = c.post("/api/campaign/proceed", json={"id": old["id"]}).json()
-    assert new["view"]["status"] == "PREFLIGHT" and new["id"] != old["id"]
-    ids = [x["id"] for x in c.get("/api/campaigns").json()["campaigns"]]
-    assert ids == [new["id"]]                     # the rejected upload was replaced, not duplicated
+    j = c.post("/api/campaign/check", files={"file": ("b.xlsx", broken)}).json()
+    assert j["view"]["status"] == "PREFLIGHT" and j["view"]["check"]["need_fixing"] == 3
+    assert [x["id"] for x in c.get("/api/campaigns").json()["campaigns"]] == [j["id"]]
+    v = c.post("/api/campaign/start", json={"id": j["id"]}).json()["view"]
+    assert v["status"] == "RUNNING" and v["funnel"]["invited"] == 1

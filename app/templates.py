@@ -152,6 +152,17 @@ def render_rejection(problems: list[str], filename: str) -> Rendered:
     return Rendered(f"Roster upload rejected: {n} problem{'s' if n != 1 else ''} found", body)
 
 
+def render_partial_check(problems: list[str], filename: str, ready: list[str], skipped: list[str]) -> Rendered:
+    """The manager is told clearly what's wrong; only complete invitations can be launched."""
+    n = len(problems)
+    items = "\n".join(f"{i}. {p}" for i, p in enumerate(problems, 1))
+    body = (f"The roster '{filename}' has {n} problem{'s' if n != 1 else ''}. No creator has been contacted.\n\n"
+            f"These invitations have missing or invalid data and will NOT be contacted: {', '.join(skipped)}.\n"
+            f"These {len(ready)} are complete and ready for you to launch from the dashboard: {', '.join(ready)}.\n\n"
+            f"To include the skipped ones, fix the following and upload them again:\n\n{items}\n")
+    return Rendered(f"Roster check: {n} problem{'s' if n != 1 else ''} found", body)
+
+
 def render_late_reply(s: InvitationState, text: str) -> Rendered:
     body = (f"{s.creator_name} ({s.creator_id}) replied after invitation {s.invite_id} was closed as {s.status}.\n"
             f"The system has not replied to them.\n\nThey wrote:\n{_quote(text)}")

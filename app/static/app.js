@@ -71,10 +71,11 @@ function stopAuto() { if (ui.auto) { clearInterval(ui.auto); ui.auto = null; } }
 // ------------------------------------------------------------------ router
 function route() {
   stopAuto(); closeDrawer();
+  window.scrollTo(0, 0);                 // every page opens at the top
   document.getElementById("toast").classList.remove("show");
   const h = location.hash || "#/";
-  const m = h.match(/^#\/c\/([\w-]+)/);
-  if (m) { setNav(""); ui.tab = "overview"; ui.filter = "all"; ui.q = ""; return renderCampaign(m[1]); }
+  const m = h.match(/^#\/c\/([\w-]+)(\/problems)?/);
+  if (m) { setNav(""); ui.page = m[2] ? "problems" : "main"; ui.tab = "overview"; ui.filter = "all"; ui.q = ""; return renderCampaign(m[1]); }
   if (h.startsWith("#/new")) { setNav("new"); return renderNew(); }
   if (h.startsWith("#/how")) { setNav("how"); return renderHow(); }
   setNav("home"); renderHome();
@@ -247,80 +248,125 @@ async function act(path, data, okMsg, replaces) {
 
 function draw() {
   const v = current.view;
-  if (v.status === "REJECTED") return drawRejected(v);
-  if (v.status === "PREFLIGHT") return drawReview(v);
+  if (ui.page === "problems") return drawProblems(v);
+  if (v.status === "REJECTED" || v.status === "PREFLIGHT") return drawCheck(v);
   drawDashboard(v);
   if (ui.open) openCreator(ui.open, true);
 }
 
-function drawRejected(v) {
-  const mail = v.inbox[0];
-  $app.innerHTML = `
-  <p><a href="#/">← Campaigns</a></p>
-  <h1>We found problems in the file</h1>
-  <p class="muted">${esc(v.filename)}</p>
-  ${stepper(2)}
-  <div class="callout bad"><b>Nothing was sent to any creator.</b> Fix the ${v.errors.length} problem${v.errors.length === 1 ? "" : "s"} below and upload the file again. All of them are listed at once so you can fix the file in one go.</div>
-  <div class="table-wrap section"><table><thead><tr><th>#</th><th>Where</th><th>Problem</th><th>How to fix</th></tr></thead><tbody>
-  ${v.errors.map((p, i) => `<tr><td>${i + 1}</td><td class="num">${esc(p.sheet || "File")}${p.row ? `, row ${p.row}` : ""}${p.column ? `<span class="sub">${esc(p.column)}</span>` : ""}</td><td>${esc(p.message)}</td><td class="muted">${esc(p.fix)}</td></tr>`).join("")}
-  </tbody></table></div>
-  ${v.warnings.length ? `<details class="card section"><summary><b>${v.warnings.length} warning${v.warnings.length === 1 ? "" : "s"}</b> (these alone would not block the upload)</summary><ul>${v.warnings.map(w => `<li>${esc(w.text)}</li>`).join("")}</ul></details>` : ""}
-  ${mail ? `<div class="section"><h2>Email sent to ${esc(mail.to)}</h2><p class="muted small">The brand manager is told clearly what's wrong.</p>${emailCard(mail)}</div>` :
-           `<div class="callout warn section">No valid manager or uploader email was found, so the problems are shown here only.</div>`}
-  ${partialCard(v)}
-  <div class="row section"><a class="btn btn-primary" href="#/new">Upload a corrected file</a><button class="btn btn-ghost" id="del">Discard this upload</button></div>`;
-  document.getElementById("del").onclick = async () => {
-    if (!confirm("Discard this rejected upload? It will be removed from your campaigns list. Nothing was sent to anyone.")) return;
-    await deleteCampaign(current.id); toast("Upload discarded."); location.hash = "#/";
-  };
-  const go = document.getElementById("proceed");
-  if (go) go.onclick = () => act("/api/campaign/proceed", {}, "Continuing with the complete invitations only.", true);
+// ------------------------------------------------------------------ charts (plain SVG)
+const COLORS = { good: "var(--good)", info: "var(--info)", warn: "var(--warn)", bad: "var(--bad)", muted: "var(--neutral)" };
+function donut(segs, big, small, label) {
+  const total = segs.reduce((a, x) => a + x.value, 0);
+  let offset = 25, arcs = "";
+  for (const x of segs) {
+    if (!x.value) continue;
+    const d = (x.value / (total || 1)) * 100;
+    arcs += `<circle cx="18" cy="18" r="15.9155" fill="none" stroke="${x.color}" stroke-width="3.8" stroke-dasharray="${Math.max(d - (segs.filter(y => y.value).length > 1 ? 0.6 : 0), 0.1)} ${100 - d + (segs.filter(y => y.value).length > 1 ? 0.6 : 0)}" stroke-dashoffset="${offset}"><title>${esc(x.label)}: ${x.value}</title></circle>`;
+    offset -= d;
+  }
+  return `<div class="donut" role="img" aria-label="${esc(label)}: ${segs.map(x => `${x.label} ${x.value}`).join(", ")}">
+    <svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.9155" fill="none" stroke="var(--neutral-bg)" stroke-width="3.8"/>${arcs}</svg>
+    <div class="donut-center"><b>${big}</b><span>${esc(small)}</span></div></div>`;
+}
+function legend(segs) {
+  const total = segs.reduce((a, x) => a + x.value, 0) || 1;
+  return `<ul class="legend">${segs.map(x => `<li><span class="dot" style="background:${x.color}"></span><span class="lg-label">${esc(x.label)}</span><b>${x.value}</b><span class="lg-pct">${Math.round((x.value / total) * 100)}%</span></li>`).join("")}</ul>`;
+}
+function funnel(f) {
+  const rows = [["Invited", f.invited, "var(--info)"], ["Replied", f.replied, "var(--warn)"], ["Agreed a fee", f.agreed, "var(--good)"]];
+  const max = Math.max(f.total, 1);
+  return `<div class="funnel">${rows.map(([l, n, c]) => `<div class="fn-row"><span class="fn-label">${l}</span><div class="fn-track"><div class="fn-bar" style="width:${Math.max((n / max) * 100, n ? 4 : 0)}%;background:${c}"></div></div><b class="fn-num">${n}<small> / ${f.total}</small></b></div>`).join("")}</div>`;
+}
+function budgetMeter(b) {
+  const max = Math.max(b.all_at_max, 1), pct = x => Math.min(100, (x / max) * 100);
+  return `<div class="meter"><div class="meter-track"><div class="meter-fill" style="width:${pct(b.committed)}%"></div>
+      <div class="meter-mark" style="left:${pct(b.all_at_standard)}%" title="Everyone at standard fee"></div></div>
+    <div class="meter-scale"><span>₹0</span><span style="left:${pct(b.all_at_standard)}%">Standard total ${inr(b.all_at_standard)}</span><span class="end">Ceiling ${inr(b.all_at_max)}</span></div></div>`;
+}
+function feeChart(fees) {
+  if (!fees.length) return `<p class="muted small">Confirmed fees will appear here, each shown against its approved range.</p>`;
+  const lo = Math.min(...fees.map(f => f.standard_fee)) * 0.9, hi = Math.max(...fees.map(f => f.max_fee)) * 1.04;
+  const x = n => ((n - lo) / (hi - lo || 1)) * 100;
+  return `<div class="feechart">${fees.map(f => `<div class="fc-row"><span class="fc-name" title="${esc(f.name)}">${esc(f.name)}</span>
+    <div class="fc-track"><div class="fc-band" style="left:${x(f.standard_fee)}%;width:${x(f.max_fee) - x(f.standard_fee)}%"></div><div class="fc-dot" style="left:${x(f.final_fee)}%" title="Agreed ${inr(f.final_fee)}"></div></div>
+    <b class="fc-fee">${inr(f.final_fee)}</b></div>`).join("")}
+    <p class="muted small" style="margin:8px 0 0"><span class="fc-key band"></span> approved range (standard → max) &nbsp; <span class="fc-key dot"></span> agreed fee</p></div>`;
+}
+function runway(v) {
+  return `<ol class="runway">${v.runway.map((r, i) => `<li class="rw-${r.state}"><span class="rw-node">${r.state === "done" ? "✓" : i + 1}</span><span class="rw-text"><b>${esc(r.label)}</b><span>${esc(r.detail)}</span></span></li>`).join("")}</ol>`;
 }
 
-function partialCard(v) {
-  const p = v.partial;
-  if (!p) return "";
-  if (!p.possible) return `<div class="card section"><h2>Can I continue without the incomplete rows?</h2><p class="muted" style="margin-top:6px">${esc(p.why_not || "Not with this file.")} Please fix the file and upload it again.</p></div>`;
-  const rows = Object.entries(p.skipped);
-  return `<div class="card section" style="border-left:4px solid var(--leaf)">
-    <h2>Or continue with the ${p.clean.length} complete invitation${p.clean.length === 1 ? "" : "s"}</h2>
-    <p style="margin-top:6px">${p.clean.length} of ${p.clean.length + rows.length} invitations have everything they need (<b>${esc(p.clean.join(", "))}</b>). You can go ahead with those now. The ${rows.length} with problems will <b>not be contacted</b>; they'll be listed as <b>Missing data: not contacted</b> and appear in your summary as ESCALATED, so every invitation is still accounted for. You can fix them and run them in a new upload later.</p>
-    <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Will be skipped</th><th>Why</th></tr></thead><tbody>
-    ${rows.map(([inv, why]) => `<tr><td class="num"><b>${esc(inv)}</b></td><td class="small">${why.map(esc).join("<br>")}</td></tr>`).join("")}
-    </tbody></table></div>
-    <div class="row" style="margin-top:14px"><button class="btn btn-primary" id="proceed">Continue with ${p.clean.length} complete invitation${p.clean.length === 1 ? "" : "s"}</button><span class="muted small">Nothing is sent yet: you'll review them before launching.</span></div>
-  </div>`;
-}
-
-function drawReview(v) {
+// ------------------------------------------------------------------ check results (after upload)
+function drawCheck(v) {
+  const c = v.check, rejected = v.status === "REJECTED";
+  const segs = [{ label: "Ready to launch", value: c.will_contact, color: COLORS.good },
+                { label: "Need fixing", value: c.need_fixing, color: COLORS.bad }];
+  if (c.opted_out.length) segs.push({ label: "Asked not to be emailed", value: c.opted_out.length, color: COLORS.muted });
+  const total = c.ready + c.need_fixing;
+  const manager = (v.inbox[0] || {}).to || (v.managers || [])[0] || "the manager";
+  const ready = v.creators.filter(x => x.status !== "ESCALATED");
   const p = v.preview;
   $app.innerHTML = `
   <p><a href="#/">← Campaigns</a></p>
-  <div class="row"><h1>${esc(v.title)}</h1></div>
+  <div class="eyebrow">Roster check</div>
+  <h1>${rejected ? "This file can't be used yet" : c.need_fixing ? `${c.will_contact} ready, ${c.need_fixing} need fixing` : `All ${c.will_contact} invitations are ready`}</h1>
   <p class="muted">${esc(v.filename)} · checked ${esc(fmtDate(v.uploaded_at))}</p>
   ${stepper(2)}
-  ${p.skipped_missing_data && p.skipped_missing_data.length
-    ? `<div class="callout good"><b>${p.will_contact} complete invitation${p.will_contact === 1 ? " is" : "s are"} ready.</b> The ${p.skipped_missing_data.length} with missing data ${p.skipped_missing_data.length === 1 ? "is" : "are"} skipped and won't be contacted. Nothing has been sent yet. Review, then launch.</div>`
-    : `<div class="callout good"><b>The roster passed every check.</b> Nothing has been sent yet. Review the creators, the budget and the first email, then launch.</div>`}
-  <div class="grid g5 section">
-    ${kpi("Invitations", p.invitations, "rows in this campaign", "var(--leaf)")}
-    ${kpi("Will be emailed", p.will_contact, p.skipped_suppressed.length ? `${p.skipped_suppressed.length} skipped: asked not to be emailed` : "everyone on the list", "var(--info)")}
-    ${kpi("Budget at standard", inr(p.budget_min), "if every creator accepts the standard fee", "var(--good)")}
-    ${kpi("Budget ceiling", inr(p.budget_max), "the most possible: every creator at their approved max", "var(--warn)")}
+  <div class="glance">
+    <div class="card glance-chart">${donut(rejected ? [{ label: "Need fixing", value: 1, color: COLORS.bad }] : segs, rejected ? "0" : c.will_contact, rejected ? "can launch" : `of ${total} ready`, "Roster check")}
+      ${rejected ? "" : legend(segs)}</div>
+    <div class="glance-cards">
+      <div class="card stat good"><span class="eyebrow">Ready to launch</span><b>${rejected ? 0 : c.will_contact}</b><span>creators will be emailed when you launch</span></div>
+      <a class="card stat bad ${c.need_fixing || rejected ? "" : "quiet"}" href="#/c/${esc(v.run_id)}/problems"><span class="eyebrow">Need fixing</span><b>${rejected ? c.problem_count : c.need_fixing}</b><span>${c.need_fixing || rejected ? "See what's wrong →" : "nothing to fix"}</span></a>
+      <div class="card stat"><span class="eyebrow">Budget</span><b class="small-b">${rejected ? "–" : `${inr(p.budget_min)} – ${inr(p.budget_max)}`}</b><span>if everyone accepts: standard fees → approved max</span></div>
+      <div class="card stat"><span class="eyebrow">Reports to</span><b class="small-b">${esc((rejected ? [manager] : p.managers).join(", "))}</b><span>escalations and the one summary</span></div>
+    </div>
   </div>
-  ${p.skipped_missing_data && p.skipped_missing_data.length ? `<div class="callout warn section"><b>${p.skipped_missing_data.length} invitation${p.skipped_missing_data.length === 1 ? "" : "s"} skipped because of missing data</b> and won't be contacted: ${esc(p.skipped_missing_data.map(x => x.invite_id).join(", "))}. They'll appear in your summary as ESCALATED.<ul style="margin:8px 0 0">${p.skipped_missing_data.map(x => `<li class="small"><b>${esc(x.invite_id)}</b>: ${esc(x.why.replace("Not contacted because the roster has missing or invalid data: ", ""))}</li>`).join("")}</ul></div>` : ""}
-  ${v.warnings.length ? `<details class="card section"><summary><b>${v.warnings.length} warning${v.warnings.length === 1 ? "" : "s"}</b> to look at (they don't block the launch)</summary><ul>${v.warnings.map(w => `<li>${esc(w.text)}</li>`).join("")}</ul></details>` : ""}
-  <div class="section-head section"><h2>Creators in this campaign</h2><span class="muted small">Summary and escalations go to: ${esc(p.managers.join(", "))}</span></div>
-  <div class="table-wrap"><table><thead><tr><th>Invite</th><th>Creator</th><th>Brief</th><th>Deadline</th><th>Standard fee</th><th>Approved max</th></tr></thead><tbody>
-  ${v.creators.filter(c => c.status !== "ESCALATED").map(c => `<tr><td class="num">${esc(c.invite_id)}</td><td>${esc(c.name)}<span class="sub">${esc(c.email)} · ${esc(c.niche || "")}</span>${c.opted_out ? `<span class="sub" style="color:var(--bad)">Asked not to be emailed: won't be contacted</span>` : ""}</td><td>${esc(c.deliverables)}<span class="sub">${esc(c.campaign)}</span></td><td class="num">${esc(deadline(c.deadline))}</td><td class="num">${inr(c.standard_fee)}</td><td class="num">${inr(c.max_fee)}</td></tr>`).join("")}
+  ${rejected ? `<div class="callout bad section"><b>Nothing can be launched from this file.</b> ${esc((v.partial && v.partial.why_not) || "Some problems affect the whole file.")} We've emailed ${esc(manager)} the list. <a href="#/c/${esc(v.run_id)}/problems">See what's wrong →</a></div>
+     <div class="row section"><a class="btn btn-primary" href="#/new">Upload a corrected file</a><button class="btn btn-ghost" id="del">Discard this upload</button></div>` : `
+  ${c.need_fixing ? `<div class="callout warn section"><b>${c.need_fixing} invitation${c.need_fixing === 1 ? " has" : "s have"} missing or invalid data</b> and won't be contacted. We've emailed ${esc(manager)} the list, as the brief requires. <a href="#/c/${esc(v.run_id)}/problems">See what's wrong →</a></div>` : ""}
+  ${c.opted_out.length ? `<div class="callout section"><b>${c.opted_out.length}</b> creator${c.opted_out.length === 1 ? " has" : "s have"} asked not to be emailed before (${esc(c.opted_out.join(", "))}) and won't be contacted.</div>` : ""}
+  <div class="card section launch-card">
+    <div><h2>Ready when you are</h2><p class="muted" style="margin:6px 0 0">Launching emails each ready creator their standard fee and starts the 2-hour clock. One reminder at 40 minutes; everyone accounted for by minute 110; then one summary to you.</p></div>
+    <button class="btn btn-primary btn-lg" id="launch" ${c.will_contact ? "" : "disabled"}>Launch outreach to ${c.will_contact} creator${c.will_contact === 1 ? "" : "s"}</button>
+  </div>
+  <div class="section-head section"><h2>Ready to launch (${ready.length})</h2></div>
+  <div class="table-wrap"><table><thead><tr><th>Invite</th><th>Creator</th><th>Brief</th><th>Deadline</th><th>Standard</th><th>Approved max</th></tr></thead><tbody>
+  ${ready.map(x => `<tr><td class="num">${esc(x.invite_id)}</td><td>${esc(x.name)}<span class="sub">${esc(x.email)}</span>${x.opted_out ? `<span class="sub" style="color:var(--bad)">Asked not to be emailed: won't be contacted</span>` : ""}</td><td>${esc(x.deliverables)}<span class="sub">${esc(x.campaign)}</span></td><td class="num">${esc(deadline(x.deadline))}</td><td class="num">${inr(x.standard_fee)}</td><td class="num">${inr(x.max_fee)}</td></tr>`).join("")}
   </tbody></table></div>
-  ${p.first_email ? `<div class="section"><h2>The first email each creator receives</h2><p class="muted small">Shown for ${esc(p.first_email.to)}. Every creator gets the same email with their own fee; the fee always comes from the roster, never from the AI.</p>${emailCard({ to: p.first_email.to, subject: p.first_email.subject, body: p.first_email.body, label: "Invitation" })}</div>` : ""}
-  <div class="card section">
-    <h2>Ready to launch?</h2>
-    <p class="muted" style="margin-top:6px">When you launch, invitations go out and the 2-hour clock starts. Creators who don't reply get one reminder at 40 minutes. Everyone is accounted for by minute 110, and you get one summary email.</p>
-    <div class="row"><button class="btn btn-primary btn-lg" id="launch">Launch outreach</button><a class="btn btn-ghost" href="#/new">Upload a different file</a></div>
-  </div>`;
-  document.getElementById("launch").onclick = () => act("/api/campaign/start", {}, "Outreach launched: invitations sent.");
+  ${p.first_email ? `<details class="card section"><summary><b>Preview the first email</b> <span class="muted small">(sent to each creator with their own fee)</span></summary><div style="margin-top:12px">${emailCard({ to: p.first_email.to, subject: p.first_email.subject, body: p.first_email.body, label: "Invitation" })}</div></details>` : ""}
+  ${c.warnings.length ? `<details class="card section"><summary><b>${c.warnings.length} note${c.warnings.length === 1 ? "" : "s"}</b> <span class="muted small">(don't block the launch)</span></summary><ul style="margin:10px 0 0">${c.warnings.map(w => `<li class="small">${esc(w.text)}</li>`).join("")}</ul></details>` : ""}
+  <div class="row section"><a class="btn btn-ghost" href="#/new">Upload a different file</a><button class="btn btn-ghost" id="del">Discard this upload</button></div>`}`;
+  const del = document.getElementById("del");
+  if (del) del.onclick = async () => {
+    if (!confirm("Discard this upload? It will be removed from your campaigns. Nothing has been sent to any creator.")) return;
+    await deleteCampaign(current.id); toast("Upload discarded."); location.hash = "#/";
+  };
+  const go = document.getElementById("launch");
+  if (go) go.onclick = () => act("/api/campaign/start", {}, "Outreach launched: invitations sent.");
+}
+
+// ------------------------------------------------------------------ problems page
+function drawProblems(v) {
+  const c = v.check;
+  const groups = c.problems.length ? c.problems : null;
+  const flat = v.status === "REJECTED" ? v.errors : [];
+  const mail = v.inbox.find(m => /^Roster (check|upload rejected)/.test(m.subject));
+  $app.innerHTML = `
+  <p><a href="#/c/${esc(v.run_id)}">← Back to check results</a></p>
+  <div class="eyebrow">Roster check · ${esc(v.filename)}</div>
+  <h1>What needs fixing</h1>
+  <p class="muted">${groups ? `${groups.length} invitation${groups.length === 1 ? "" : "s"} can't go ahead until these are fixed in the Excel file. They have not been contacted.` : `${flat.length} problem${flat.length === 1 ? "" : "s"} in the file. Nothing has been sent to any creator.`}</p>
+  ${groups ? `<div class="grid g2 section">${groups.map(g => `<div class="card problem-card">
+      <div class="row"><b class="pc-id">${esc(g.invite_id)}</b><span>${esc(g.creator || "")}</span><span class="spacer"></span>${pill("Not contacted", "bad")}</div>
+      <ul class="fixlist">${g.items.map(it => `<li><span class="fl-where">${esc(it.where.replace(/^sheet /, ""))}</span><span class="fl-problem">${esc(it.problem)}</span>${it.fix ? `<span class="fl-fix">Fix: ${esc(it.fix)}</span>` : ""}</li>`).join("")}</ul>
+    </div>`).join("")}</div>` : ""}
+  ${flat.length ? `<div class="table-wrap section"><table><thead><tr><th>#</th><th>Where</th><th>Problem</th><th>How to fix</th></tr></thead><tbody>
+    ${flat.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.sheet || "File")}${p.row ? `, row ${p.row}` : ""}${p.column ? `<span class="sub">${esc(p.column)}</span>` : ""}</td><td>${esc(p.message)}</td><td class="muted">${esc(p.fix)}</td></tr>`).join("")}
+  </tbody></table></div>` : ""}
+  ${mail ? `<details class="card section"><summary><b>Email sent to ${esc(mail.to)}</b> <span class="muted small">${esc(mail.subject)}</span></summary><div style="margin-top:12px">${emailCard(mail)}</div></details>` : ""}
+  <div class="row section"><a class="btn btn-primary" href="#/new">Upload a corrected file</a><a class="btn btn-ghost" href="#/c/${esc(v.run_id)}">Back to check results</a></div>`;
 }
 
 function kpi(label, value, note, color) {
@@ -330,42 +376,52 @@ function kpi(label, value, note, color) {
 function clockPanel(v) {
   const t = v.timeline, m = Math.max(0, Math.min(v.minute || 0, t.window)), pct = x => (x / t.window) * 100;
   const done = v.status === "COMPLETE";
-  return `<div class="card clock">
+  return `<div class="clock">
     <div class="clock-top">
-      <div><div class="eyebrow">Outreach clock</div><div class="clock-min">${done ? "Complete" : `Minute ${Math.floor(m)} of ${t.window}`}</div></div>
+      <div><div class="eyebrow">Outreach clock</div><div class="clock-min">${done ? `Complete at minute ${Math.round(v.minute)}` : `Minute ${Math.floor(m)} of ${t.window}`}</div></div>
       <span class="spacer"></span>
-      ${done ? `<span class="muted small">Finished at minute ${Math.round(v.minute)}${v.summary ? "; summary sent" : ""}</span>` : `
-      <div class="row">
+      ${done ? "" : `<div class="row clock-btns">
         <button class="btn btn-ghost btn-sm" data-adv="5">+5 min</button>
         <button class="btn btn-ghost btn-sm" data-adv="15">+15 min</button>
-        <button class="btn btn-ghost btn-sm" id="auto">${ui.auto ? "Pause" : "▶ Play (1 min/sec)"}</button>
+        <button class="btn btn-ghost btn-sm" id="auto">${ui.auto ? "Pause" : "▶ Play"}</button>
         <button class="btn btn-primary btn-sm" id="toend">Run to the end</button>
       </div>`}
     </div>
     <div class="track"><div class="track-fill" style="width:${pct(m)}%"></div>
-      <div class="marker" style="left:${pct(t.remind)}%">Reminders<br>${t.remind} min</div>
-      <div class="marker below" style="left:${pct(t.remind + t.giveup)}%">No response<br>${t.remind + t.giveup} min</div>
-      <div class="marker" style="left:${pct(t.hard_stop)}%">All final<br>${t.hard_stop} min</div>
+      <div class="marker" style="left:${pct(t.remind)}%">Reminders · ${t.remind}m</div>
+      <div class="marker below" style="left:${pct(t.remind + t.giveup)}%">No response · ${t.remind + t.giveup}m</div>
+      <div class="marker" style="left:${pct(t.hard_stop)}%">All final · ${t.hard_stop}m</div>
     </div>
-    ${done ? "" : `<p class="muted small" style="margin:0">Sandbox: no real email is sent and time is simulated. Move the clock forward with these buttons, and reply as any creator from their row below. In live use, creators reply by email and the clock is real.</p>`}
+    ${done ? "" : `<p class="muted small" style="margin:0">Sandbox: no real emails are sent and time is simulated. Move the clock forward here, and reply as any creator from their row.</p>`}
   </div>`;
 }
 
 function drawDashboard(v) {
   const g = v.groups, b = v.budget;
   const tabs = [["overview", "Overview", 0], ["creators", "Creators", g.total], ["decisions", "Needs your decision", g.needs_you], ["inbox", "Your inbox", v.inbox.length], ["activity", "Activity", v.activity.length]];
+  const segs = [{ label: "Confirmed", value: g.confirmed, color: COLORS.good }, { label: "In conversation", value: g.in_progress, color: COLORS.info },
+                { label: "Needs your decision", value: g.needs_you, color: COLORS.warn }, { label: "Declined", value: g.declined, color: COLORS.bad },
+                { label: "No response", value: g.no_response, color: COLORS.muted }];
+  const final = g.total - g.in_progress;
   $app.innerHTML = `
   <p><a href="#/">← Campaigns</a></p>
   <div class="row"><h1>${esc(v.title)}</h1><span class="spacer"></span>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}</div>
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
-  ${stepper(3)}
-  ${clockPanel(v)}
+  <div class="card runway-card">${runway(v)}${clockPanel(v)}</div>
+  <div class="glance3 section">
+    <div class="card"><div class="eyebrow">Where everyone is</div><div class="glance-chart">${donut(segs, `${final}/${g.total}`, "accounted for", "Creator statuses")}${legend(segs)}</div></div>
+    <div class="card"><div class="eyebrow">Outreach funnel</div>${funnel(v.funnel)}
+      <div class="mini-stats"><div><b>${v.funnel.invited ? Math.round((v.funnel.replied / v.funnel.invited) * 100) : 0}%</b><span>reply rate</span></div><div><b>${v.funnel.replied ? Math.round((v.funnel.agreed / v.funnel.replied) * 100) : 0}%</b><span>of replies agreed</span></div><div><b>${g.needs_you}</b><span>need you</span></div></div></div>
+    <div class="card"><div class="eyebrow">Budget</div><div class="big">${inr(b.committed)}</div><p class="muted small" style="margin:2px 0 10px">committed across ${g.confirmed} deal${g.confirmed === 1 ? "" : "s"}</p>${budgetMeter(b)}
+      <div class="callout ${b.above_max ? "bad" : "good"} small" style="margin-top:12px"><b>${b.above_max} deal${b.above_max === 1 ? "" : "s"} above the approved max.</b> ${g.confirmed ? `Saved ${inr(b.confirmed_at_max - b.committed)} vs. paying everyone the max.` : ""}</div></div>
+  </div>
   <div class="tabs" role="tablist">${tabs.map(([k, l, n]) => `<button role="tab" class="${ui.tab === k ? "on" : ""}" data-tab="${k}">${l}${n ? `<span class="count ${k === "decisions" ? "hot" : ""}">${n}</span>` : ""}</button>`).join("")}</div>
   <div id="tab"></div>`;
   const tab = document.getElementById("tab");
   tab.innerHTML = { overview: overviewTab, creators: creatorsTab, decisions: decisionsTab, inbox: inboxTab, activity: activityTab }[ui.tab](v);
-  document.querySelectorAll("[data-tab]").forEach(x => x.onclick = () => { ui.tab = x.dataset.tab; drawDashboard(v); });
+  document.querySelectorAll("[data-tab]").forEach(x => x.onclick = () => { ui.tab = x.dataset.tab; drawDashboard(current.view); });
   document.querySelectorAll("[data-adv]").forEach(x => x.onclick = () => act("/api/campaign/advance", { minutes: +x.dataset.adv }));
+  document.querySelectorAll("[data-goto]").forEach(x => x.onclick = e => { e.preventDefault(); ui.tab = x.dataset.goto; drawDashboard(current.view); window.scrollTo({ top: document.querySelector(".tabs").offsetTop - 70, behavior: "smooth" }); });
   const toend = document.getElementById("toend");
   if (toend) toend.onclick = () => { stopAuto(); act("/api/campaign/advance", { to_end: true }, "Ran to the end of the outreach window."); };
   const auto = document.getElementById("auto");
@@ -375,10 +431,11 @@ function drawDashboard(v) {
     drawDashboard(v);
   };
   bindCreatorLinks();
-  const chips = document.querySelectorAll("[data-filter]");
-  chips.forEach(x => x.onclick = () => { ui.filter = x.dataset.filter; drawDashboard(current.view); });
+  document.querySelectorAll("[data-filter]").forEach(x => x.onclick = () => { ui.filter = x.dataset.filter; drawDashboard(current.view); });
   const s = document.getElementById("search");
   if (s) { s.oninput = () => { ui.q = s.value; const pos = s.selectionStart; drawDashboard(current.view); const n = document.getElementById("search"); n.focus(); n.setSelectionRange(pos, pos); }; }
+  const cp = document.getElementById("copy");
+  if (cp) cp.onclick = () => { try { navigator.clipboard.writeText(v.summary.body); toast("Summary copied."); } catch { toast("Couldn't copy; select the text instead."); } };
 }
 
 function bindCreatorLinks() {
@@ -386,40 +443,16 @@ function bindCreatorLinks() {
 }
 
 function overviewTab(v) {
-  const g = v.groups, b = v.budget, total = g.total || 1;
-  const seg = (n, cls) => n ? `<span class="${cls}" style="width:${(n / total) * 100}%"></span>` : "";
-  const avg = g.confirmed ? Math.round(b.committed / g.confirmed) : null;
   return `
-  <div class="grid g5">
-    ${kpi("Confirmed", g.confirmed, "deals agreed and confirmed in writing", "var(--good)")}
-    ${kpi("In conversation", g.in_progress, "waiting on the creator", "var(--info)")}
-    ${kpi("Needs your decision", g.needs_you, "asked for something only you can decide", "var(--warn)")}
-    ${kpi("Declined", g.declined, "said no, opted out or stayed unclear", "var(--bad)")}
-    ${kpi("No response", g.no_response, "silent after one reminder", "var(--neutral)")}
-  </div>
-  <div class="card section"><div class="row"><b>${g.total - g.in_progress} of ${g.total} accounted for</b><span class="spacer"></span><span class="muted small">${g.in_progress ? `${g.in_progress} still in conversation` : "everyone has a final status"}</span></div>
-    <div class="mini-bar" style="height:12px;margin-top:10px">${seg(g.confirmed, "b-good")}${seg(g.in_progress, "b-info")}${seg(g.needs_you, "b-warn")}${seg(g.declined, "b-bad")}${seg(g.no_response, "b-muted")}</div></div>
-  <div class="grid g2 section">
-    <div class="card">
-      <div class="eyebrow">Budget</div>
-      <div class="row" style="align-items:baseline;margin-top:6px"><span class="big">${inr(b.committed)}</span><span class="muted">committed across ${g.confirmed} confirmed deal${g.confirmed === 1 ? "" : "s"}</span></div>
-      <dl class="kv" style="margin-top:12px">
-        <dt>Same creators at standard fee</dt><dd class="num">${inr(b.confirmed_at_standard)}</dd>
-        <dt>Same creators at approved max</dt><dd class="num">${inr(b.confirmed_at_max)}</dd>
-        <dt>Saved vs. approved max</dt><dd class="num">${inr(b.confirmed_at_max - b.committed)}</dd>
-        <dt>Average confirmed fee</dt><dd class="num">${inr(avg)}</dd>
-        <dt>Whole roster range</dt><dd class="num">${inr(b.all_at_standard)} – ${inr(b.all_at_max)}</dd>
-      </dl>
-      <div class="callout ${b.above_max ? "bad" : "good"}" style="margin-top:14px"><b>${b.above_max} deal${b.above_max === 1 ? "" : "s"} above the approved maximum.</b> Fees are decided by fixed rules, never by the AI, and every email is checked before it's sent.</div>
-    </div>
-    <div class="card">
-      <div class="eyebrow">Your summary email</div>
-      ${v.summary ? `<p class="muted small" style="margin-top:6px">Sent to ${esc(v.summary.to)} once every invitation was final.</p><div class="email"><div class="email-head"><b>${esc(v.summary.subject)}</b>To: ${esc(v.summary.to)}</div><div class="email-body mono">${esc(v.summary.body)}</div></div><button class="btn btn-ghost btn-sm" id="copy" style="margin-top:10px">Copy summary</button>` :
-        `<p style="margin-top:8px">Not sent yet. You'll get exactly one summary when every invitation has a final status: <b>confirmed</b>, <b>declined</b>, <b>no response</b> or <b>escalated</b> to you.</p><p class="muted small">Preview of the lines so far:</p><div class="email-body mono" style="border:1px solid var(--line);border-radius:10px">${esc(v.creators.map(c => c.is_final ? c.summary_line : `${c.invite_id} | … in progress`).join("\n"))}</div>`}
+  ${v.decisions.length ? `<div class="section-head"><h2>Needs your decision</h2><a href="#" data-goto="decisions" class="small">See all ›</a></div>${decisionCards(v.decisions.slice(0, 4))}` : ""}
+  <div class="grid g2 section" style="align-items:start">
+    <div class="card"><div class="eyebrow">Agreed fees vs. approved range</div><div style="margin-top:12px">${feeChart(v.fees)}</div></div>
+    <div class="card"><div class="eyebrow">Your summary email</div>
+      ${v.summary ? `<p class="muted small" style="margin:6px 0 10px">Sent once to ${esc(v.summary.to)} when everyone was final.</p><div class="email"><div class="email-head"><b>${esc(v.summary.subject)}</b>To: ${esc(v.summary.to)}</div><div class="email-body mono">${esc(v.summary.body)}</div></div><button class="btn btn-ghost btn-sm" id="copy" style="margin-top:10px">Copy summary</button>` :
+        `<p style="margin:8px 0">Sent once, when every invitation is final. So far:</p><div class="email-body mono" style="border:1px solid var(--line);border-radius:10px">${esc(v.creators.map(c => c.is_final ? c.summary_line : `${c.invite_id} | … in progress`).join("\n"))}</div>`}
     </div>
   </div>
-  ${v.decisions.length ? `<div class="section">${decisionsTab(v, true)}</div>` : ""}
-  <div class="section"><div class="section-head"><h2>Creators</h2><button class="btn btn-ghost btn-sm" onclick="ui.tab='creators';drawDashboard(current.view)">See all with filters</button></div>${creatorTable(v.creators)}</div>`;
+  <div class="section"><div class="section-head"><h2>Creators</h2><a href="#" data-goto="creators" class="small">Filter and search ›</a></div>${creatorTable(v.creators)}</div>`;
 }
 
 function creatorTable(list) {
@@ -449,18 +482,20 @@ function creatorsTab(v) {
   ${creatorTable(list)}`;
 }
 
-function decisionsTab(v, compact) {
-  if (!v.decisions.length) return `<div class="card empty"><h3>Nothing needs you right now</h3><p>When a creator asks for something the brief doesn't cover (exclusivity, using their content in ads, different deliverables, deadline or payment terms), it comes here. The system never agrees or refuses on your behalf.</p></div>`;
-  return `${compact ? `<div class="section-head"><h2>Needs your decision</h2></div>` : `<p class="muted">These creators asked for something outside the brief, or something went wrong that a person should look at. The system has stopped replying to them. You'll find the full details in the email sent to you.</p>`}
-  <div class="grid g2">${v.decisions.map(d => `<div class="card decision">
-    <div class="row"><h3>${esc(d.name)}</h3><span class="muted small">${esc(d.invite_id)}</span><span class="spacer"></span>${pill("Needs your decision", "warn")}</div>
+function decisionCards(list) {
+  return `<div class="grid g2">${list.map(d => `<div class="card decision">
+    <div class="row"><h3>${esc(d.name)}</h3><span class="muted small">${esc(d.invite_id)}</span><span class="spacer"></span>${pill(d.missing_data ? "Not contacted" : "Needs your decision", d.missing_data ? "bad" : "warn")}</div>
     <p class="small" style="margin-top:6px"><b>Why:</b> ${esc(d.reason)}</p>
     ${d.quote ? `<div class="quote">“${esc(d.quote.trim())}”</div>` : ""}
-    ${d.missing_data ? `<p class="small"><b>What to fix:</b> ${esc((d.detail || "").replace("Not contacted because the roster has missing or invalid data: ", ""))}</p><p class="small muted">Fix the row and include it in a new upload; this creator was never emailed.</p>` :
-    `<dl class="kv small"><dt>Standard / max</dt><dd>${inr(d.standard_fee)} / ${inr(d.max_fee)}</dd><dt>They asked</dt><dd>${d.asked ? inr(d.asked) : "–"}</dd></dl>`}
-    <div class="row" style="margin-top:12px"><a href="#" class="btn btn-ghost btn-sm" data-open="${esc(d.invite_id)}">Open conversation</a></div>
-    ${d.email ? `<details style="margin-top:10px"><summary class="small"><b>Email sent to you:</b> ${esc(d.email.subject)}</summary>${emailCard({ to: d.email.recipient, subject: d.email.subject, body: d.email.body })}</details>` : ""}
+    ${d.missing_data ? `<p class="small"><b>What to fix:</b> ${esc((d.detail || "").replace("Not contacted because the roster has missing or invalid data: ", ""))}</p>` :
+      `<div class="kv small"><span>Standard / max</span><span>${inr(d.standard_fee)} / ${inr(d.max_fee)}</span><span>They asked</span><span>${d.asked ? inr(d.asked) : "–"}</span></div>`}
+    <div class="row" style="margin-top:12px"><a href="#" class="btn btn-ghost btn-sm" data-open="${esc(d.invite_id)}">Open conversation</a>${d.email ? `<a href="#" class="small" data-goto="inbox">Read the email sent to you ›</a>` : ""}</div>
   </div>`).join("")}</div>`;
+}
+
+function decisionsTab(v) {
+  if (!v.decisions.length) return `<div class="card empty"><h3>Nothing needs you right now</h3><p>When a creator asks for something the brief doesn't cover (exclusivity, using their content in ads, different deliverables, deadline or payment terms), it comes here. The system never agrees or refuses on your behalf.</p></div>`;
+  return `<p class="muted">The system has stopped replying to these creators. Each one's full details are in the email sent to you.</p>${decisionCards(v.decisions)}`;
 }
 
 function emailCard(m) {

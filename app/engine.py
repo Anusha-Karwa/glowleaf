@@ -30,7 +30,7 @@ from .guard import GuardContext, OutgoingEmail, check
 from .interpreter import OPT_OUT, PROMPT_VERSION, InterpretContext, Interpreter, PrefetchingInterpreter
 from .models import FINAL_STATUSES, InvitationState
 from .roster import rejection_recipients, validate_roster
-from .templates import (render_creator, render_escalation, render_late_reply, render_rejection, render_summary,
+from .templates import (render_creator, render_escalation, render_late_reply, render_partial_check, render_rejection, render_summary,
                         render_system_alert, summary_lines)
 
 log = logging.getLogger("glowleaf")
@@ -160,6 +160,11 @@ class Engine:
                 self.db.write_state(c, st, now)
             self.db.add_event(c, run_id, None, now, "roster_partial",
                               {"go_ahead": len(plan["clean"]), "skipped": list(plan["skipped"])})
+            # the manager is told clearly what's wrong, as the brief requires
+            r = render_partial_check([p.line() for p in res.errors], filename, plan["clean"], list(plan["skipped"]))
+            self._queue(c, PlannedEmail(f"{run_id}:roster-check:{report_to}", OutgoingEmail(
+                kind="manager", template="roster_check", to=report_to, subject=r.subject, body=r.body)), run_id, now)
+        self.dispatch(run_id)
         out = {"run_id": run_id, "status": "PREFLIGHT", "report": report, "preview": self.preview(run_id)}
         if confirm:
             out.update(self.start(run_id))
