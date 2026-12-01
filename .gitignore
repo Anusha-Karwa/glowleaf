@@ -7,3 +7,4 @@ __pycache__/
 .hypothesis/
 evals/reports/*.md
 demo_output/
+docs/lectures/
