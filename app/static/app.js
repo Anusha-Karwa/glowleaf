@@ -242,6 +242,92 @@ function drawCampaigns(list) {
   inp.oninput = () => { ui.campQ = inp.value; const pos = inp.selectionStart; drawCampaigns(list); const n = document.getElementById("campq"); n.focus(); n.setSelectionRange(pos, pos); };
 }
 
+// ------------------------------------------------------------------ new campaign (upload)
+async function checkSample(name) {
+  try {
+    toast("Loading the sample roster…");
+    const blob = await (await fetch("/samples/" + name)).blob();
+    await checkFile(new File([blob], "glowleaf_" + name), "manager@glowleaf.in");
+  } catch (e) { toast(e.message); }
+}
+
+// ------------------------------------------------------------------ new campaign
+function stepper(n) {
+  const s = ["Upload roster|Excel file with creators and invitations", "Review|Check problems, creators, budget and the first email", "Launch & track|Invites go out; follow every creator live"];
+  return `<div class="stepper">${s.map((x, i) => { const [a, b] = x.split("|"); return `<div class="${i + 1 === n ? "on" : i + 1 < n ? "done" : ""}"><b>${i + 1}. ${a}</b>${b}</div>`; }).join("")}</div>`;
+}
+
+function renderNew(error) {
+  $app.innerHTML = `
+  <h1>New campaign</h1>
+  <p class="muted">Upload the roster. We check the whole file before anything happens, so no creator is contacted until you've reviewed it and pressed Launch.</p>
+  ${stepper(1)}
+  <div class="grid g2">
+    <div class="card upload-card">
+      <h2>Upload the roster</h2>
+      <p class="muted small" style="margin:0">One Excel file with the Creators and Invitations sheets.</p>
+      ${error ? `<div class="callout bad" style="margin-top:12px">${esc(error)}</div>` : ""}
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".xlsx,.xlsm,.xls" aria-label="Choose the roster Excel file">
+        <span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></span>
+        <span class="drop-title">Drag &amp; drop your roster here, or <u>browse</u></span>
+        <span class="drop-hint">Excel .xlsx · up to 5 MB</span>
+      </label>
+      <div id="chosen"></div>
+      <label class="field">Your email
+        <input type="email" id="uploader" placeholder="manager@glowleaf.in" autocomplete="email">
+        <span class="muted small" style="font-weight:400">Used only if the file has problems and lists no valid manager email.</span>
+      </label>
+      <div class="row" style="margin-top:18px"><button class="btn btn-primary" id="check" disabled>Check roster</button><span class="muted small">Nothing is sent at this step.</span></div>
+    </div>
+    <div class="card">
+      <h2>What the file needs</h2>
+      <p class="muted small" style="margin-top:6px">One Excel workbook with two sheets:</p>
+      <p><b>Creators</b> (one row per creator)</p>
+      <ul class="cols-list"><li><code>creator_id</code> <code>name</code> <code>email</code> <code>niche</code></li><li><code>standard_fee</code>: what Glowleaf normally pays (₹)</li><li><code>max_fee</code>: the most you've approved for them (₹)</li></ul>
+      <p style="margin-top:12px"><b>Invitations</b> (one row per invitation in this campaign)</p>
+      <ul class="cols-list"><li><code>invite_id</code> (e.g. INV-001) <code>creator_id</code> <code>campaign</code></li><li><code>deliverables</code>: the brief, e.g. "1 Reel and 2 Stories"</li><li><code>post_deadline</code> <code>manager_email</code></li></ul>
+      <p style="margin-top:12px"><b>Optional: <code>creator_demand</code></b> (either sheet)</p>
+      <p class="small muted" style="margin:4px 0 0">If present, creators reply automatically and the negotiation runs by itself. Use a fee (<code>12000</code>), a fee with a minimum (<code>20000, min 14000</code>), <code>yes</code>, <code>no</code>, <code>no reply</code>, <code>stop emailing</code>, or the creator's own words (e.g. <code>Yes, but I need exclusivity</code>).</p>
+      <p class="eyebrow" style="margin-top:18px">Samples to try</p>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" data-sample="sample_roster.xlsx">1 creator</button>
+        <button class="btn btn-ghost btn-sm" data-sample="demo_roster_20.xlsx">20 creators</button>
+        <button class="btn btn-ghost btn-sm" data-sample="broken_roster.xlsx">A file with mistakes</button>
+      </div>
+      <p class="muted small" style="margin-top:8px">Or download them: <a href="/samples/sample_roster.xlsx">1 creator</a> · <a href="/samples/demo_roster_20.xlsx">20 creators</a> · <a href="/samples/broken_roster.xlsx">with mistakes</a></p>
+    </div>
+  </div>`;
+  const file = document.getElementById("file"), drop = document.getElementById("drop"), btn = document.getElementById("check");
+  let chosen = null;
+  const pick = f => {
+    chosen = f || null;
+    const box = document.getElementById("chosen");
+    box.innerHTML = f ? `<div class="file-chip"><span class="xl">XLSX</span><span class="meta"><b>${esc(f.name)}</b><span>${f.size < 1024 ? f.size + " bytes" : Math.ceil(f.size / 1024) + " KB"} · ready to check</span></span><button type="button" class="icon-btn" id="clearfile" aria-label="Remove this file">×</button></div>` : "";
+    drop.style.display = f ? "none" : "";
+    btn.disabled = !f;
+    if (f) document.getElementById("clearfile").onclick = () => { file.value = ""; pick(null); };
+  };
+  file.onchange = () => pick(file.files[0]);
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
+  btn.onclick = () => checkFile(chosen, document.getElementById("uploader").value);
+  document.querySelectorAll("[data-sample]").forEach(b => b.onclick = () => checkSample(b.dataset.sample));
+}
+
+async function checkFile(f, uploader) {
+  if (!f) return;
+  const fd = new FormData(); fd.append("file", f); fd.append("uploader_email", uploader || "");
+  $app.classList.add("loading");
+  try {
+    const r = await api("/api/campaign/check", { method: "POST", body: fd });
+    saveCampaign(r.view.run_id, r.snapshot, r.view);
+    location.hash = "#/c/" + r.view.run_id;
+  } catch (e) { renderNew(e.message); }
+  finally { $app.classList.remove("loading"); }
+}
+
 // ------------------------------------------------------------------ campaign
 let current = null;   // { id, snapshot, view }
 

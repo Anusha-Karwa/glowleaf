@@ -113,3 +113,14 @@ def test_dashboard_page_has_config_built_in_and_cacheable_assets():
     assert "window.__GL_CONFIG__=" in r.text and "/static/app.js?v=" in r.text and "s-maxage" in r.headers["cache-control"]
     js = c.get("/static/app.js")
     assert js.status_code == 200 and "immutable" in js.headers["cache-control"]
+
+
+def test_every_page_the_dashboard_routes_to_is_defined():
+    """Guards against a page's code going missing (the router would fail silently in the browser)."""
+    import re
+    from pathlib import Path
+    js = Path(__file__).resolve().parent.parent.joinpath("app/static/app.js").read_text()
+    called = set(re.findall(r"\b(render[A-Z]\w*|draw[A-Z]\w*|checkSample|checkFile|stepper)\(", js))
+    defined = set(re.findall(r"^(?:async )?function (\w+)\(", js, re.M))
+    assert {"renderNew", "renderHome", "renderCampaigns", "renderHow", "renderCampaign"} <= called
+    assert called <= defined, f"called but not defined: {called - defined}"
