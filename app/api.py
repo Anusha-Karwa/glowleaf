@@ -433,6 +433,23 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
         content, name = await _read_upload(file)
         return process_oneshot(content, name, uploader_email, _parse_replies(replies), eng.s)
 
+    @app.get("/api/health/db")
+    def health_db():
+        """Where the database is and how long one round trip takes (for tuning; no secrets)."""
+        if store is None:
+            return {"ok": True, "storage": "browser"}
+        import re as _re
+        from urllib.parse import urlparse
+        host = urlparse(store.url).hostname or ""
+        region = (_re.search(r"\.([a-z]{2}-[a-z]+-\d)\.", host) or [None, "unknown"])[1]
+        times = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            with store._conn() as c:
+                c.execute("SELECT 1")
+            times.append(round((time.perf_counter() - t0) * 1000))
+        return {"ok": True, "db_region": region, "function_region": os.environ.get("VERCEL_REGION"), "round_trip_ms": times}
+
     @app.get("/api/health")
     def health():
         return {"ok": True, "interpreter": getattr(eng.interpreter, "name", "?"), "mode": eng.s.MODE, "email": "live" if live else "sandbox", "storage": "database" if store is not None else "browser",
