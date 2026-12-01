@@ -380,3 +380,4 @@ a.stat.bad:not(.quiet):hover { background: var(--bad-bg); } a.stat.bad:not(.quie
   .nav a { white-space: nowrap; padding: 6px 11px; }
 }
 @media (min-width: 721px) { .ctable .c-name { min-width: 170px; } }
+.title-row .btn { margin-top: 5px; }

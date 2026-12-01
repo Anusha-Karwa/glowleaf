@@ -477,12 +477,9 @@ function drawDashboard(v) {
   const final = g.total - g.in_progress;
   $app.innerHTML = `
   <p><a href="#/">← Campaigns</a></p>
-  <div class="title-row"><h1>${esc(shortTitle(v.title))}</h1>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}</div>
+  <div class="title-row"><h1>${esc(shortTitle(v.title))}</h1>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}${EMAIL === "live" && ["RUNNING", "PAUSED"].includes(v.status) ? `<button class="btn btn-primary btn-sm" id="checknow">Check for replies now</button>` : ""}</div>
   ${parts(v.title).length > 1 ? `<div class="chips camp-chips">${parts(v.title).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>` : ""}
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
-  ${EMAIL === "live" ? `<div class="callout info section auto-banner live-banner">${["RUNNING", "PAUSED"].includes(v.status) ? `<span class="spinner"></span>` : ""}
-      <span><b>Live email.</b> Invitations went to the real addresses in your file${SENDER ? ` from <b>${esc(SENDER)}</b>` : ""}. Creators negotiate by replying to that email; ${["RUNNING", "PAUSED"].includes(v.status) ? `replies are checked every 15 seconds while this page is open (last check <span id="lastsync">${ui.lastSync ? ui.lastSync.toLocaleTimeString() : "just now"}</span>)${ui.lastAuto ? `, and automatically when it's closed (last automatic check ${esc(new Date(ui.lastAuto.at).toLocaleTimeString())} by ${esc(ui.lastAuto.source)})` : ""}.` : "this campaign is finished."}</span>
-      ${["RUNNING", "PAUSED"].includes(v.status) ? `<button class="btn btn-primary btn-sm" id="checknow">Check for replies now</button>` : ""}</div>` : ""}
   ${v.auto_creators ? `<div class="callout info section auto-banner">${v.status === "RUNNING"
       ? `<span class="spinner"></span> <span><b>Creators are replying automatically</b> from the demand column in your file. Glowleaf reads each reply and negotiates by the rules; watch the runway and charts update. ${ui.autoRun ? "" : `<button class="btn btn-primary btn-sm" id="resume">Continue automatic run</button>`}</span>`
       : `<span><b>This campaign ran automatically:</b> each creator replied according to the demand in your file, and Glowleaf negotiated by the rules. Open any creator to read the full conversation.</span>`}</div>` : ""}
