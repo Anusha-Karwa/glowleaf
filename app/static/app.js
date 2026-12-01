@@ -127,149 +127,119 @@ function route() {
   const m = h.match(/^#\/c\/([\w-]+)(\/problems)?/);
   if (m) { setNav(""); ui.page = m[2] ? "problems" : "main"; ui.tab = "overview"; ui.filter = "all"; ui.q = ""; return renderCampaign(m[1]); }
   if (h.startsWith("#/new")) { setNav("new"); return renderNew(); }
-  if (h.startsWith("#/how")) { setNav("how"); return renderHow(); }
+  if (h.startsWith("#/how") || h.startsWith("#/playbook")) { setNav("how"); return renderHow(); }
+  if (h.startsWith("#/campaigns")) { setNav("campaigns"); return renderCampaigns(); }
   setNav("home"); renderHome();
 }
 window.addEventListener("hashchange", route);
 
-// ------------------------------------------------------------------ home
-const LEAF_ART = `<svg class="hero-art" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="92" fill="currentColor" opacity=".07"/><path d="M100 178c-6-40 6-80 46-120 9-9 21-16 30-19 3 35-8 72-33 97-13 14-28 22-43 26Z" fill="currentColor" opacity=".85"/><path d="M98 178c-33-8-61-37-68-77-2-14-2-28 0-42 28 10 51 29 63 55 9 18 11 40 5 64Z" fill="currentColor" opacity=".45"/><path d="M99 178c2-32 16-65 44-96" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" opacity=".8"/></svg>`;
-
-async function renderHome() {
-  const mine = routeId;
+// ------------------------------------------------------------------ overview & campaigns
+const TONE = { COMPLETE: "good", RUNNING: "info", PREFLIGHT: "neutral", REJECTED: "bad", PAUSED: "warn" };
+async function campaignsCached(draw) {
   let cached = null;
   try { cached = JSON.parse(store.get("gl.home") || "null"); } catch {}
-  if (cached) drawHome(cached); else $app.innerHTML = SKELETON(3);
+  if (cached) draw(cached); else $app.innerHTML = SKELETON(3);
   let list = cached || [];
-  try { list = await listCampaigns(); store.set("gl.home", JSON.stringify(list.slice(0, 30))); } catch (e) { if (!cached) toast(e.message); }
-  if (mine !== routeId) return;
-  drawHome(list);
+  try { list = await listCampaigns(); store.set("gl.home", JSON.stringify(list.slice(0, 50))); } catch (e) { if (!cached) toast(e.message); }
+  return list;
+}
+async function renderHome() {
+  const mine = routeId;
+  const list = await campaignsCached(drawHome);
+  if (mine === routeId) drawHome(list);
+}
+async function renderCampaigns() {
+  const mine = routeId;
+  const list = await campaignsCached(drawCampaigns);
+  if (mine === routeId) drawCampaigns(list);
+}
+
+function progressBar(g) {
+  const t = g.total || 1;
+  const seg = (n, cls) => n ? `<span class="${cls}" style="width:${(n / t) * 100}%"></span>` : "";
+  return `<div class="mini-bar">${seg(g.confirmed, "b-good")}${seg(g.in_progress, "b-info")}${seg(g.needs_you, "b-warn")}${seg(g.declined, "b-bad")}${seg(g.no_response, "b-muted")}</div>`;
+}
+function campaignRows(list) {
+  return `<div class="table-wrap"><table class="ctable camp-table"><thead><tr><th>Campaign</th><th>Status</th><th>Progress</th><th>Confirmed</th><th>Waiting on you</th><th>Committed</th></tr></thead><tbody>
+  ${list.map(c => { const g = c.groups || {}; return `<tr class="clickable" data-href="#/c/${esc(c.id)}">
+    <td class="c-name"><a href="#/c/${esc(c.id)}" class="row-link" title="${esc(c.title)}">${esc(shortTitle(c.title))}</a><span class="sub">${esc(c.file || "")} · ${esc(fmtDate(c.updated))}</span></td>
+    <td class="c-status">${pill(c.status_label, TONE[c.status] || "neutral")}</td>
+    <td data-label="Progress" class="c-progress">${c.status === "REJECTED" ? `<span class="small muted">File had problems; nothing sent</span>` : `${progressBar(g)}<span class="sub">${(g.total || 0) - (g.in_progress || 0)} of ${g.total || 0} final</span>`}</td>
+    <td class="num" data-label="Confirmed">${g.confirmed || 0} / ${g.total || 0}</td>
+    <td class="num" data-label="Waiting on you">${g.needs_you ? `<span class="count-warn">${g.needs_you}</span>` : "0"}</td>
+    <td class="num" data-label="Committed"><b>${inr(c.committed || 0)}</b></td></tr>`; }).join("")}
+  </tbody></table></div>`;
+}
+function bindRows() {
+  document.querySelectorAll("tr[data-href]").forEach(tr => tr.onclick = e => { if (!e.target.closest("a")) location.hash = tr.dataset.href; });
+}
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
 function drawHome(list) {
-  const cards = list.map(c => {
-    const g = c.groups || {}; const t = g.total || 1;
-    const seg = (n, cls) => n ? `<span class="${cls}" style="width:${(n / t) * 100}%"></span>` : "";
-    const tone = { COMPLETE: "good", RUNNING: "info", PREFLIGHT: "neutral", REJECTED: "bad", PAUSED: "warn" }[c.status] || "neutral";
-    return `<a class="card camp-card" href="#/c/${esc(c.id)}">
-      <div class="row"><span class="camp-title" title="${esc(c.title)}">${esc(shortTitle(c.title))}</span><span class="spacer"></span>${pill(c.status_label, tone)}</div>
-      <div class="muted small">${esc(c.file || "")} · updated ${esc(fmtDate(c.updated))}</div>
-      ${c.status === "REJECTED" ? `<div class="small" style="color:var(--bad)">File had problems; nothing was sent.</div>` : `
-      <div class="mini-bar">${seg(g.confirmed, "b-good")}${seg(g.in_progress, "b-info")}${seg(g.needs_you, "b-warn")}${seg(g.declined, "b-bad")}${seg(g.no_response, "b-muted")}</div>
-      <div class="row small"><span><b>${g.confirmed || 0}</b> confirmed</span><span><b>${g.needs_you || 0}</b> need you</span><span><b>${g.total || 0}</b> creators</span><span class="spacer"></span><span>${inr(c.committed)} committed</span></div>`}
-    </a>`;
-  }).join("");
-  const STEPS = `  <section class="section">
-    <div class="steps">
-      <div class="card step"><h3>Upload the roster</h3><p>The Excel file with your creators and this campaign's invitations.</p></div>
-      <div class="card step"><h3>We check it first</h3><p>Any problem in the file is listed for you, and no creator is emailed until it's fixed.</p></div>
-      <div class="card step"><h3>Launch outreach</h3><p>Invites go out at the standard fee. Replies are read and answered within your approved fees.</p></div>
-      <div class="card step"><h3>Hear back once</h3><p>Decisions only you can make come to you. Everything else ends in one summary within 2 hours.</p></div>
-    </div>
-  </section>`;
-  const CAMPS = `  <section class="section">
-    <div class="section-head"><h2>Your campaigns</h2>${list.length ? `<a class="btn btn-ghost btn-sm" href="#/new">+ New campaign</a>` : ""}</div>
-    ${list.length ? `<div class="grid g3">${cards}</div>` :
-      `<div class="card empty"><h3>No campaigns yet</h3><p>Start one with your roster, or try the 20-creator sample to see every kind of reply.</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`}
-    <p class="muted small" style="margin-top:12px">${STORAGE === "database" ? "Campaigns are saved in the Glowleaf database, so they're available on any device." : "Campaigns are kept in this browser."}</p>
-  </section>`;
+  const sum = k => list.reduce((n, c) => n + ((c.groups || {})[k] || 0), 0);
+  const active = list.filter(c => ["RUNNING", "PAUSED"].includes(c.status));
+  const committed = list.reduce((n, c) => n + (c.committed || 0), 0);
+  const total = sum("total"), confirmed = sum("confirmed"), waiting = sum("needs_you"), inOutreach = sum("in_progress");
+  const queue = list.filter(c => (c.groups || {}).needs_you).slice(0, 6);
+  const today = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
+  const kpi = (label, value, note, tone) => `<div class="card kpi ${tone ? "kpi-" + tone : ""}"><span class="kpi-label">${label}</span><span class="kpi-value">${value}</span><span class="kpi-note">${note}</span></div>`;
   $app.innerHTML = `
-  <section class="hero">
+  <div class="page-head">
+    <div><div class="eyebrow">${esc(today)}</div><h1>${greeting()}</h1><p class="muted">Creator outreach across all Glowleaf campaigns.</p></div>
+    <div class="row"><a class="btn btn-ghost" href="#/campaigns">All campaigns</a><a class="btn btn-primary" href="#/new">+ New campaign</a></div>
+  </div>
+  <div class="kpis section">
+    ${kpi("Active campaigns", active.length, `${list.length} in total`)}
+    ${kpi("Creators in outreach", inOutreach, `${total} invited overall`, inOutreach ? "info" : "")}
+    ${kpi("Deals confirmed", confirmed, total ? `${Math.round((confirmed / total) * 100)}% of invitations` : "no invitations yet", "good")}
+    ${kpi("Committed spend", inr(committed), "0 deals above approved max", "")}
+    ${kpi("Waiting on you", waiting, waiting ? "escalations to decide" : "nothing to decide", waiting ? "warn" : "")}
+  </div>
+  <div class="overview-grid section">
     <div>
-      <div class="eyebrow">Glowleaf · Creator collaborations</div>
-      <h1>Lock a whole campaign's creators in one afternoon, not nine days.</h1>
-      <p>Upload the campaign roster. Glowleaf invites every creator at their standard fee, reads their replies, agrees fees only inside the band you approved, and sends you the few that need your judgement. When everyone is accounted for, you get one summary.</p>
-      <div class="row"><a class="btn btn-primary btn-lg" href="#/new">Start a new campaign</a><button class="btn btn-ghost btn-lg" id="try-sample">Try it with a sample roster</button></div>
+      <div class="section-head"><h2>Recent campaigns</h2>${list.length > 6 ? `<a href="#/campaigns" class="small">View all ${list.length} ›</a>` : ""}</div>
+      ${list.length ? campaignRows(list.slice(0, 6)) : `<div class="card empty"><h3>No campaigns yet</h3><p>Upload a roster to start outreach, or try the 20-creator sample.</p><div class="row" style="justify-content:center"><a class="btn btn-primary" href="#/new">New campaign</a><button class="btn btn-ghost" id="try-sample">Try the sample roster</button></div></div>`}
     </div>
-    ${LEAF_ART}
-  </section>
-${list.length ? CAMPS + STEPS : STEPS + CAMPS}`;
-  document.getElementById("try-sample").onclick = () => checkSample("demo_roster_20.xlsx");
-}
-
-async function checkSample(name) {
-  try {
-    toast("Loading the sample roster…");
-    const blob = await (await fetch("/samples/" + name)).blob();
-    await checkFile(new File([blob], "glowleaf_" + name), "manager@glowleaf.in");
-  } catch (e) { toast(e.message); }
-}
-
-// ------------------------------------------------------------------ new campaign
-function stepper(n) {
-  const s = ["Upload roster|Excel file with creators and invitations", "Review|Check problems, creators, budget and the first email", "Launch & track|Invites go out; follow every creator live"];
-  return `<div class="stepper">${s.map((x, i) => { const [a, b] = x.split("|"); return `<div class="${i + 1 === n ? "on" : i + 1 < n ? "done" : ""}"><b>${i + 1}. ${a}</b>${b}</div>`; }).join("")}</div>`;
-}
-
-function renderNew(error) {
-  $app.innerHTML = `
-  <h1>New campaign</h1>
-  <p class="muted">Upload the roster. We check the whole file before anything happens, so no creator is contacted until you've reviewed it and pressed Launch.</p>
-  ${stepper(1)}
-  <div class="grid g2">
-    <div class="card upload-card">
-      <h2>Upload the roster</h2>
-      <p class="muted small" style="margin:0">One Excel file with the Creators and Invitations sheets.</p>
-      ${error ? `<div class="callout bad" style="margin-top:12px">${esc(error)}</div>` : ""}
-      <label class="drop" id="drop">
-        <input type="file" id="file" accept=".xlsx,.xlsm,.xls" aria-label="Choose the roster Excel file">
-        <span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></span>
-        <span class="drop-title">Drag &amp; drop your roster here, or <u>browse</u></span>
-        <span class="drop-hint">Excel .xlsx · up to 5 MB</span>
-      </label>
-      <div id="chosen"></div>
-      <label class="field">Your email
-        <input type="email" id="uploader" placeholder="manager@glowleaf.in" autocomplete="email">
-        <span class="muted small" style="font-weight:400">Used only if the file has problems and lists no valid manager email.</span>
-      </label>
-      <div class="row" style="margin-top:18px"><button class="btn btn-primary" id="check" disabled>Check roster</button><span class="muted small">Nothing is sent at this step.</span></div>
-    </div>
-    <div class="card">
-      <h2>What the file needs</h2>
-      <p class="muted small" style="margin-top:6px">One Excel workbook with two sheets:</p>
-      <p><b>Creators</b> (one row per creator)</p>
-      <ul class="cols-list"><li><code>creator_id</code> <code>name</code> <code>email</code> <code>niche</code></li><li><code>standard_fee</code>: what Glowleaf normally pays (₹)</li><li><code>max_fee</code>: the most you've approved for them (₹)</li></ul>
-      <p style="margin-top:12px"><b>Invitations</b> (one row per invitation in this campaign)</p>
-      <ul class="cols-list"><li><code>invite_id</code> (e.g. INV-001) <code>creator_id</code> <code>campaign</code></li><li><code>deliverables</code>: the brief, e.g. "1 Reel and 2 Stories"</li><li><code>post_deadline</code> <code>manager_email</code></li></ul>
-      <p style="margin-top:12px"><b>Optional: <code>creator_demand</code></b> (either sheet)</p>
-      <p class="small muted" style="margin:4px 0 0">If present, creators reply automatically and the negotiation runs by itself. Use a fee (<code>12000</code>), a fee with a minimum (<code>20000, min 14000</code>), <code>yes</code>, <code>no</code>, <code>no reply</code>, <code>stop emailing</code>, or the creator's own words (e.g. <code>Yes, but I need exclusivity</code>).</p>
-      <p class="eyebrow" style="margin-top:18px">Samples to try</p>
-      <div class="row">
-        <button class="btn btn-ghost btn-sm" data-sample="sample_roster.xlsx">1 creator</button>
-        <button class="btn btn-ghost btn-sm" data-sample="demo_roster_20.xlsx">20 creators</button>
-        <button class="btn btn-ghost btn-sm" data-sample="broken_roster.xlsx">A file with mistakes</button>
+    <aside>
+      <div class="card">
+        <h3>Waiting on you</h3>
+        ${queue.length ? `<ul class="queue">${queue.map(c => `<li><a href="#/c/${esc(c.id)}"><span>${esc(shortTitle(c.title))}</span><span class="count-warn">${c.groups.needs_you}</span></a></li>`).join("")}</ul>
+          <p class="muted small" style="margin:10px 0 0">Creators who asked for terms outside the brief, or whose rows had missing data.</p>`
+          : `<p class="muted small" style="margin:8px 0 0">Nothing needs a decision right now.</p>`}
       </div>
-      <p class="muted small" style="margin-top:8px">Or download them: <a href="/samples/sample_roster.xlsx">1 creator</a> · <a href="/samples/demo_roster_20.xlsx">20 creators</a> · <a href="/samples/broken_roster.xlsx">with mistakes</a></p>
-    </div>
+      <div class="card" style="margin-top:14px">
+        <h3>Outreach mailbox</h3>
+        <p class="small" style="margin:8px 0 4px">${EMAIL === "live" ? `<span class="dot dot-good"></span> Live · <b>${esc(SENDER || "")}</b>` : `<span class="dot dot-warn"></span> Test mode · emails are simulated`}</p>
+        <p class="muted small" style="margin:0">${EMAIL === "live" ? "Invitations go to the addresses in each roster; replies to this mailbox are read automatically." : "Every email appears in the dashboard instead of being sent."}</p>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3>Approved rules</h3>
+        <p class="muted small" style="margin:8px 0 10px">Fees are agreed only inside each creator's approved range. Anything outside the brief comes to you.</p>
+        <a href="#/playbook" class="small">Read the negotiation playbook ›</a>
+      </div>
+    </aside>
   </div>`;
-  const file = document.getElementById("file"), drop = document.getElementById("drop"), btn = document.getElementById("check");
-  let chosen = null;
-  const pick = f => {
-    chosen = f || null;
-    const box = document.getElementById("chosen");
-    box.innerHTML = f ? `<div class="file-chip"><span class="xl">XLSX</span><span class="meta"><b>${esc(f.name)}</b><span>${f.size < 1024 ? f.size + " bytes" : Math.ceil(f.size / 1024) + " KB"} · ready to check</span></span><button type="button" class="icon-btn" id="clearfile" aria-label="Remove this file">×</button></div>` : "";
-    drop.style.display = f ? "none" : "";
-    btn.disabled = !f;
-    if (f) document.getElementById("clearfile").onclick = () => { file.value = ""; pick(null); };
-  };
-  file.onchange = () => pick(file.files[0]);
-  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
-  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
-  drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
-  btn.onclick = () => checkFile(chosen, document.getElementById("uploader").value);
-  document.querySelectorAll("[data-sample]").forEach(b => b.onclick = () => checkSample(b.dataset.sample));
+  bindRows();
+  const ts = document.getElementById("try-sample"); if (ts) ts.onclick = () => checkSample("demo_roster_20.xlsx");
 }
 
-async function checkFile(f, uploader) {
-  if (!f) return;
-  const fd = new FormData(); fd.append("file", f); fd.append("uploader_email", uploader || "");
-  $app.classList.add("loading");
-  try {
-    const r = await api("/api/campaign/check", { method: "POST", body: fd });
-    saveCampaign(r.view.run_id, r.snapshot, r.view);
-    location.hash = "#/c/" + r.view.run_id;
-  } catch (e) { renderNew(e.message); }
-  finally { $app.classList.remove("loading"); }
+function drawCampaigns(list) {
+  const f = ui.campFilter || "all";
+  const filters = [["all", "All"], ["RUNNING", "Running"], ["COMPLETE", "Complete"], ["PREFLIGHT", "Ready to launch"], ["REJECTED", "File rejected"]];
+  const q = (ui.campQ || "").toLowerCase();
+  const shown = list.filter(c => (f === "all" || c.status === f) && (!q || (c.title + " " + (c.file || "")).toLowerCase().includes(q)));
+  $app.innerHTML = `
+  <div class="page-head"><div><h1>Campaigns</h1><p class="muted">${list.length} campaign${list.length === 1 ? "" : "s"} · ${STORAGE === "database" ? "saved in the Glowleaf database" : "kept in this browser"}</p></div>
+    <a class="btn btn-primary" href="#/new">+ New campaign</a></div>
+  <div class="row section" style="margin-bottom:14px"><div class="chips">${filters.map(([k, l]) => `<button class="chip ${f === k ? "on" : ""}" data-cf="${k}">${l}</button>`).join("")}</div><span class="spacer"></span><input id="campq" class="search" placeholder="Search campaigns" value="${esc(ui.campQ || "")}"></div>
+  ${shown.length ? campaignRows(shown) : `<div class="card empty">No campaigns match.</div>`}`;
+  bindRows();
+  document.querySelectorAll("[data-cf]").forEach(b => b.onclick = () => { ui.campFilter = b.dataset.cf; drawCampaigns(list); });
+  const inp = document.getElementById("campq");
+  inp.oninput = () => { ui.campQ = inp.value; const pos = inp.selectionStart; drawCampaigns(list); const n = document.getElementById("campq"); n.focus(); n.setSelectionRange(pos, pos); };
 }
 
 // ------------------------------------------------------------------ campaign
@@ -476,7 +446,7 @@ function drawDashboard(v) {
                 { label: "No response", value: g.no_response, color: COLORS.muted }];
   const final = g.total - g.in_progress;
   $app.innerHTML = `
-  <p><a href="#/">← Campaigns</a></p>
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="#/campaigns">Campaigns</a><span>/</span><span>${esc(shortTitle(v.title))}</span></nav>
   <div class="title-row"><h1>${esc(shortTitle(v.title))}</h1>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}${EMAIL === "live" && ["RUNNING", "PAUSED"].includes(v.status) ? `<button class="btn btn-primary btn-sm" id="checknow">Check for replies now</button>` : ""}</div>
   ${parts(v.title).length > 1 ? `<div class="chips camp-chips">${parts(v.title).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>` : ""}
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
@@ -708,24 +678,25 @@ function renderHow() {
     ["Replies from a different email address", "Not acted on (it might not be them). Passed to you.", "Needs your decision"],
   ];
   $app.innerHTML = `<div class="howto">
-  <h1>How Glowleaf Creator Studio works</h1>
-  <p class="muted" style="max-width:760px;margin-top:8px">Glowleaf runs about four influencer campaigns a month with 12–15 creators each. Negotiating by hand took about nine days per campaign, and about one deal in four closed above the approved rate. This tool closes deals within two hours, never above the approved maximum, and the brand manager hears back once.</p>
+  <div class="eyebrow">Brand Partnerships policy</div>
+  <h1>Negotiation playbook</h1>
+  <p class="muted" style="max-width:760px;margin-top:8px">The rules the outreach desk follows for every creator, on every campaign. Fees are agreed only inside the range approved for each creator, and anything the brief doesn't cover is sent to the brand manager.</p>
   <div class="section"><div class="steps">
-    <div class="card step"><h3>1. Upload</h3><p>The roster: creators with standard and maximum fees, and this campaign's invitations.</p></div>
-    <div class="card step"><h3>2. Check & review</h3><p>Every problem in the file is listed. If there are any, nothing is sent and the manager is emailed the list.</p></div>
-    <div class="card step"><h3>3. Launch</h3><p>Each creator is invited at their standard fee. Replies are read and answered by the rules below.</p></div>
-    <div class="card step"><h3>4. One summary</h3><p>When all are final (by minute 110), you get "Creator outreach summary" with one line per invitation.</p></div>
+    <div class="card step"><h3>Upload</h3><p>The roster: creators with standard and maximum fees, and this campaign's invitations.</p></div>
+    <div class="card step"><h3>Check & review</h3><p>Every problem in the file is listed. If there are any, nothing is sent and the manager is emailed the list.</p></div>
+    <div class="card step"><h3>Launch</h3><p>Each creator is invited at their standard fee. Replies are read and answered by the rules below.</p></div>
+    <div class="card step"><h3>One summary</h3><p>When every invitation is final (within two hours of launch), the brand manager gets one "Creator outreach summary".</p></div>
   </div></div>
-  <div class="section"><h2>How each reply is handled</h2>
+  <div class="section"><h2>Reply handling rules</h2>
   <div class="table-wrap" style="margin-top:12px"><table class="rules"><thead><tr><th>When the creator…</th><th>What happens</th><th>Status</th></tr></thead><tbody>
   ${rules.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join("")}</tbody></table></div></div>
   <div class="grid g2 section">
-    <div class="card"><h2>The AI reads; fixed rules decide</h2><p style="margin-top:8px">The only job the AI does is <b>read</b> a reply: is it a yes, a fee, a no, a question, a request to stop, or something outside the brief? It must quote the creator's exact words as evidence, and the code checks those words are really in the email.</p><p>Every decision (fees, statuses, whether an email goes out) is made by fixed, tested rules. The AI never sees the approved maximum and never writes an email; every email is a fixed template with the fee filled in by code.</p></div>
-    <div class="card"><h2>Safety checks on every email</h2><ul style="margin:8px 0 0;padding-left:18px"><li>The fee in the email must be exactly the approved one, and never above the max.</li><li>Only to the creator's email on file; never to someone who opted out.</li><li>Subjects start with the invite ID, e.g. <code>[INV-001]</code>, so threads are easy to find.</li><li>At most 5 emails per creator, one counter-offer, one clarification, one reminder.</li><li>If a file has problems, no creator is contacted at all.</li></ul></div>
+    <div class="card"><h2>How replies are read</h2><p style="margin-top:8px">The only job the AI does is <b>read</b> a reply: is it a yes, a fee, a no, a question, a request to stop, or something outside the brief? It must quote the creator's exact words as evidence, and the code checks those words are really in the email.</p><p>Every decision (fees, statuses, whether an email goes out) is made by fixed, tested rules. The AI never sees the approved maximum and never writes an email; every email is a fixed template with the fee filled in by code.</p></div>
+    <div class="card"><h2>Checks on every outgoing email</h2><ul style="margin:8px 0 0;padding-left:18px"><li>The fee in the email must be exactly the approved one, and never above the max.</li><li>Only to the creator's email on file; never to someone who opted out.</li><li>Subjects start with the invite ID, e.g. <code>[INV-001]</code>, so threads are easy to find.</li><li>At most 5 emails per creator, one counter-offer, one clarification, one reminder.</li><li>If a file has problems, no creator is contacted at all.</li></ul></div>
   </div>
   <div class="grid g2 section">
-    <div class="card"><h2>What you receive</h2><p style="margin-top:8px"><b>ESCALATION [INV-004]</b>: one email per invitation that needs your decision, with the creator's exact words, the fee situation and your options.</p><p><b>Creator outreach summary</b>: once, at the end:</p><div class="email-body mono" style="border:1px solid var(--line);border-radius:10px">INV-001 | CONFIRMED | 12000\nINV-002 | DECLINED | -\nINV-003 | NO_RESPONSE | -\nINV-004 | ESCALATED | -</div><p class="muted small" style="margin-top:8px">If the file is rejected: <b>Roster upload rejected: n problems found</b>, with each problem and how to fix it.</p></div>
-    <div class="card"><h2>About this sandbox</h2><p style="margin-top:8px"><b>Automatic creators:</b> if your file has a <code>creator_demand</code> column, each creator replies by themselves according to it: a fee (<code>12000</code>), a fee with a minimum (<code>20000, min 14000</code>), <code>yes</code>, <code>no</code>, <code>no reply</code>, <code>stop emailing</code>, or their own words. The whole negotiation then runs in seconds. Glowleaf never sees the demand, only the creator's emails.</p><p>No real emails are sent. Every email appears in the dashboard instead. Without a demand column, you play the creators by replying from their conversation. Time is simulated: move the clock forward or press Play. Real use connects a mailbox and runs on the real clock.</p><h3 style="margin-top:14px">For automated testing</h3><p class="small"><code>POST /api/process</code> with form field <code>file</code> (the .xlsx) and optional <code>replies</code> (JSON like <code>{"INV-001": ["I'd do it for 12k"]}</code>) runs a whole campaign in one request and returns the summary, every email and each invitation's status as JSON.</p></div>
+    <div class="card"><h2>What the brand manager receives</h2><p style="margin-top:8px"><b>ESCALATION [INV-004]</b>: one email per invitation that needs your decision, with the creator's exact words, the fee situation and your options.</p><p><b>Creator outreach summary</b>: once, at the end:</p><div class="email-body mono" style="border:1px solid var(--line);border-radius:10px">INV-001 | CONFIRMED | 12000\nINV-002 | DECLINED | -\nINV-003 | NO_RESPONSE | -\nINV-004 | ESCALATED | -</div><p class="muted small" style="margin-top:8px">If the file is rejected: <b>Roster upload rejected: n problems found</b>, with each problem and how to fix it.</p></div>
+    ${EMAIL === "live" ? `<div class="card"><h2>Outreach mailbox</h2><p style="margin-top:8px">Emails are sent from <b>${esc(SENDER || "")}</b> to the addresses in each roster. Creators negotiate by replying; the mailbox is checked automatically every minute, and every 15 seconds while a campaign is open.</p><p class="small muted">Timers: reminder after ${esc(String((window.__GL_CONFIG__ || {}).timers?.remind ?? 40))} min without a reply; no response ${esc(String((window.__GL_CONFIG__ || {}).timers?.giveup ?? 35))} min after that; every invitation final by minute ${esc(String((window.__GL_CONFIG__ || {}).timers?.hard_stop ?? 110))}.</p></div>` : `<div class="card"><h2>Test mode</h2><p style="margin-top:8px"><b>Automatic creators:</b> if your file has a <code>creator_demand</code> column, each creator replies by themselves according to it: a fee (<code>12000</code>), a fee with a minimum (<code>20000, min 14000</code>), <code>yes</code>, <code>no</code>, <code>no reply</code>, <code>stop emailing</code>, or their own words. The whole negotiation then runs in seconds. Glowleaf never sees the demand, only the creator's emails.</p><p>No real emails are sent. Every email appears in the dashboard instead. Without a demand column, you play the creators by replying from their conversation. Time is simulated: move the clock forward or press Play. Real use connects a mailbox and runs on the real clock.</p><h3 style="margin-top:14px">For automated testing</h3><p class="small"><code>POST /api/process</code> with form field <code>file</code> (the .xlsx) and optional <code>replies</code> (JSON like <code>{"INV-001": ["I'd do it for 12k"]}</code>) runs a whole campaign in one request and returns the summary, every email and each invitation's status as JSON.</p></div>`}
   </div></div>`;
 }
 
@@ -734,7 +705,7 @@ function renderHow() {
     const cfg = window.__GL_CONFIG__ || await api("/api/config");
     STORAGE = cfg.storage || "browser"; EMAIL = cfg.email || "sandbox"; SENDER = cfg.sender;
     const pill = document.querySelector(".sandbox-pill");
-    if (EMAIL === "live") { pill.textContent = "Live email" + (SENDER ? " · from " + SENDER : ""); pill.classList.add("live"); pill.title = "Real emails are sent to the addresses in your file. Replies are read from this mailbox."; }
+    if (EMAIL === "live") { pill.textContent = "Live · " + (SENDER || "outreach mailbox"); pill.classList.add("live"); pill.title = "Real emails are sent from this mailbox to the addresses in each roster; replies are read automatically."; }
     if (cfg.problem) toast(cfg.problem);
   } catch { STORAGE = "browser"; }
   route();
