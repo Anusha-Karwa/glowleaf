@@ -147,6 +147,7 @@ the rule reader and browser storage.
 - `python -m pytest -q`: about 200 tests. They cover roster validation, every decision rule and boundary, property-based random conversations, the guard, the engine, the dashboard API and storage.
 - `python -m evals.run`: 194 conversation cases (fee boundaries, counter-offers, clarifications, timers, adversarial replies), each checked against the kill criteria K1–K10.
 - `python -m evals.interpreter_eval --reader rules safe`: scores a reply reader on 128 labelled replies in English and Hinglish, including whether the system would make the same decision.
+- `python -m evals.brief_check`: every requirement in the problem statement, checked against the live site (18/18).
 - `python -m scripts.demo`: the whole story in the terminal.
 
 ## Layout
@@ -167,4 +168,4 @@ the rule reader and browser storage.
 | `app/store.py` | Postgres (Neon) campaign storage |
 | `simulator/`, `evals/`, `tests/` | Creator personas, eval cases and harness, tests |
 
-Design notes: `DESIGN.md`, `DECISIONS.md`, `RUNBOOK.md`, `PROGRESS.md`.
+Component map: `COMPONENTS.md`. Design notes: `DESIGN.md`, `DECISIONS.md`, `RUNBOOK.md`, `PROGRESS.md`.
