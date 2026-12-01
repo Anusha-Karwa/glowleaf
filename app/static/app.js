@@ -54,6 +54,13 @@ const minLabel = m => m == null ? "" : (m < 0 ? "before start" : `min ${Math.rou
 const pill = (label, tone) => `<span class="pill t-${tone}">${esc(label)}</span>`;
 const fmtDate = iso => { try { return new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); } catch { return iso; } };
 const deadline = d => { try { return new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }); } catch { return d; } };
+// A roster can cover several campaigns: show the first and how many more, not one giant heading.
+const parts = t => String(t || "").split(" · ").filter(Boolean);
+const shortTitle = t => { const p = parts(t); return p.length > 1 ? `${p[0]} + ${p.length - 1} more` : (p[0] || "Campaign"); };
+const SKELETON = (rows = 3) => `<div class="skel-wrap" aria-busy="true" aria-label="Loading">
+  <div class="skel skel-title"></div><div class="skel skel-line"></div>
+  <div class="grid g3 section">${'<div class="card"><div class="skel skel-line"></div><div class="skel skel-block"></div></div>'.repeat(rows)}</div></div>`;
+const viewCache = {};                    // campaign id -> last view seen, so revisits draw instantly
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove("show"), 3200); }
 
 async function api(path, opts = {}) {
@@ -130,22 +137,42 @@ const LEAF_ART = `<svg class="hero-art" viewBox="0 0 200 200" aria-hidden="true"
 
 async function renderHome() {
   const mine = routeId;
-  $app.innerHTML = `<div class="card empty"><span class="spinner"></span> Loading campaigns…</div>`;
-  let list = [];
-  try { list = await listCampaigns(); } catch (e) { toast(e.message); }
+  let cached = null;
+  try { cached = JSON.parse(store.get("gl.home") || "null"); } catch {}
+  if (cached) drawHome(cached); else $app.innerHTML = SKELETON(3);
+  let list = cached || [];
+  try { list = await listCampaigns(); store.set("gl.home", JSON.stringify(list.slice(0, 30))); } catch (e) { if (!cached) toast(e.message); }
   if (mine !== routeId) return;
+  drawHome(list);
+}
+
+function drawHome(list) {
   const cards = list.map(c => {
     const g = c.groups || {}; const t = g.total || 1;
     const seg = (n, cls) => n ? `<span class="${cls}" style="width:${(n / t) * 100}%"></span>` : "";
     const tone = { COMPLETE: "good", RUNNING: "info", PREFLIGHT: "neutral", REJECTED: "bad", PAUSED: "warn" }[c.status] || "neutral";
     return `<a class="card camp-card" href="#/c/${esc(c.id)}">
-      <div class="row"><span class="camp-title">${esc(c.title)}</span><span class="spacer"></span>${pill(c.status_label, tone)}</div>
+      <div class="row"><span class="camp-title" title="${esc(c.title)}">${esc(shortTitle(c.title))}</span><span class="spacer"></span>${pill(c.status_label, tone)}</div>
       <div class="muted small">${esc(c.file || "")} · updated ${esc(fmtDate(c.updated))}</div>
       ${c.status === "REJECTED" ? `<div class="small" style="color:var(--bad)">File had problems; nothing was sent.</div>` : `
       <div class="mini-bar">${seg(g.confirmed, "b-good")}${seg(g.in_progress, "b-info")}${seg(g.needs_you, "b-warn")}${seg(g.declined, "b-bad")}${seg(g.no_response, "b-muted")}</div>
       <div class="row small"><span><b>${g.confirmed || 0}</b> confirmed</span><span><b>${g.needs_you || 0}</b> need you</span><span><b>${g.total || 0}</b> creators</span><span class="spacer"></span><span>${inr(c.committed)} committed</span></div>`}
     </a>`;
   }).join("");
+  const STEPS = `  <section class="section">
+    <div class="steps">
+      <div class="card step"><h3>Upload the roster</h3><p>The Excel file with your creators and this campaign's invitations.</p></div>
+      <div class="card step"><h3>We check it first</h3><p>Any problem in the file is listed for you, and no creator is emailed until it's fixed.</p></div>
+      <div class="card step"><h3>Launch outreach</h3><p>Invites go out at the standard fee. Replies are read and answered within your approved fees.</p></div>
+      <div class="card step"><h3>Hear back once</h3><p>Decisions only you can make come to you. Everything else ends in one summary within 2 hours.</p></div>
+    </div>
+  </section>`;
+  const CAMPS = `  <section class="section">
+    <div class="section-head"><h2>Your campaigns</h2>${list.length ? `<a class="btn btn-ghost btn-sm" href="#/new">+ New campaign</a>` : ""}</div>
+    ${list.length ? `<div class="grid g3">${cards}</div>` :
+      `<div class="card empty"><h3>No campaigns yet</h3><p>Start one with your roster, or try the 20-creator sample to see every kind of reply.</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`}
+    <p class="muted small" style="margin-top:12px">${STORAGE === "database" ? "Campaigns are saved in the Glowleaf database, so they're available on any device." : "Campaigns are kept in this browser."}</p>
+  </section>`;
   $app.innerHTML = `
   <section class="hero">
     <div>
@@ -156,20 +183,7 @@ async function renderHome() {
     </div>
     ${LEAF_ART}
   </section>
-  <section class="section">
-    <div class="steps">
-      <div class="card step"><h3>Upload the roster</h3><p>The Excel file with your creators and this campaign's invitations.</p></div>
-      <div class="card step"><h3>We check it first</h3><p>Any problem in the file is listed for you, and no creator is emailed until it's fixed.</p></div>
-      <div class="card step"><h3>Launch outreach</h3><p>Invites go out at the standard fee. Replies are read and answered within your approved fees.</p></div>
-      <div class="card step"><h3>Hear back once</h3><p>Decisions only you can make come to you. Everything else ends in one summary within 2 hours.</p></div>
-    </div>
-  </section>
-  <section class="section">
-    <div class="section-head"><h2>Your campaigns</h2>${list.length ? `<a class="btn btn-ghost btn-sm" href="#/new">+ New campaign</a>` : ""}</div>
-    ${list.length ? `<div class="grid g3">${cards}</div>` :
-      `<div class="card empty"><h3>No campaigns yet</h3><p>Start one with your roster, or try the 20-creator sample to see every kind of reply.</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`}
-    <p class="muted small" style="margin-top:12px">${STORAGE === "database" ? "Campaigns are saved in the Glowleaf database, so they're available on any device." : "Campaigns are kept in this browser."}</p>
-  </section>`;
+${list.length ? CAMPS + STEPS : STEPS + CAMPS}`;
   document.getElementById("try-sample").onclick = () => checkSample("demo_roster_20.xlsx");
 }
 
@@ -263,9 +277,11 @@ let current = null;   // { id, snapshot, view }
 
 async function renderCampaign(id) {
   const mine = routeId;
-  $app.innerHTML = `<div class="card empty"><span class="spinner"></span> Loading campaign…</div>`;
+  if (viewCache[id]) { current = { id, snapshot: null, view: viewCache[id] }; draw(); }
+  else $app.innerHTML = SKELETON(3);
   const c = await loadCampaign(id);
   if (mine !== routeId) return;
+  if (!c && viewCache[id]) return;        // keep what we have; the next action will refresh it
   if (!c) { $app.innerHTML = `<div class="card empty"><h2>Campaign not found</h2><p>${STORAGE === "database" ? "It may have been deleted." : "Campaigns are kept in the browser where they were created."}</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`; return; }
   current = { id, ...c };
   draw();
@@ -452,6 +468,7 @@ function clockPanel(v) {
 }
 
 function drawDashboard(v) {
+  if (current) viewCache[current.id] = v;
   const g = v.groups, b = v.budget;
   const tabs = [["overview", "Overview", 0], ["creators", "Creators", g.total], ["decisions", "Needs your decision", g.needs_you], ["inbox", "Your inbox", v.inbox.length], ["activity", "Activity", v.activity.length]];
   const segs = [{ label: "Confirmed", value: g.confirmed, color: COLORS.good }, { label: "In conversation", value: g.in_progress, color: COLORS.info },
@@ -460,7 +477,8 @@ function drawDashboard(v) {
   const final = g.total - g.in_progress;
   $app.innerHTML = `
   <p><a href="#/">← Campaigns</a></p>
-  <div class="row"><h1>${esc(v.title)}</h1><span class="spacer"></span>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}</div>
+  <div class="title-row"><h1>${esc(shortTitle(v.title))}</h1>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}</div>
+  ${parts(v.title).length > 1 ? `<div class="chips camp-chips">${parts(v.title).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>` : ""}
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
   ${EMAIL === "live" ? `<div class="callout info section auto-banner live-banner">${["RUNNING", "PAUSED"].includes(v.status) ? `<span class="spinner"></span>` : ""}
       <span><b>Live email.</b> Invitations went to the real addresses in your file${SENDER ? ` from <b>${esc(SENDER)}</b>` : ""}. Creators negotiate by replying to that email; ${["RUNNING", "PAUSED"].includes(v.status) ? `replies are checked every 15 seconds (last check <span id="lastsync">${ui.lastSync ? ui.lastSync.toLocaleTimeString() : "just now"}</span>).` : "this campaign is finished."}</span>
@@ -517,27 +535,28 @@ function overviewTab(v) {
   <div class="grid g2 section" style="align-items:start">
     <div class="card"><div class="eyebrow">Agreed fees vs. approved range</div><div style="margin-top:12px">${feeChart(v.fees)}</div></div>
     <div class="card"><div class="eyebrow">Your summary email</div>
-      ${v.summary ? `<p class="muted small" style="margin:6px 0 10px">Sent once to ${esc(v.summary.to)} when everyone was final.</p><div class="email"><div class="email-head"><b>${esc(v.summary.subject)}</b>To: ${esc(v.summary.to)}</div><div class="email-body mono">${esc(v.summary.body)}</div></div><button class="btn btn-ghost btn-sm" id="copy" style="margin-top:10px">Copy summary</button>` :
-        `<p style="margin:8px 0">Sent once, when every invitation is final. So far:</p><div class="email-body mono" style="border:1px solid var(--line);border-radius:10px">${esc(v.creators.map(c => c.is_final ? c.summary_line : `${c.invite_id} | … in progress`).join("\n"))}</div>`}
+      ${v.summary ? `<p class="muted small" style="margin:6px 0 10px">Sent once to ${esc(v.summary.to)} when everyone was final.</p><div class="email"><div class="email-head"><b>${esc(v.summary.subject)}</b>To: ${esc(v.summary.to)}</div><div class="email-body mono scroll">${esc(v.summary.body)}</div></div><div class="row" style="margin-top:10px"><button class="btn btn-ghost btn-sm" id="copy">Copy summary</button><span class="muted small">${v.summary.body.split("\n").filter(Boolean).length} lines</span></div>` :
+        `<p style="margin:8px 0">Sent once, when every invitation is final. So far:</p><div class="email-body mono scroll" style="border:1px solid var(--line);border-radius:10px">${esc(v.creators.map(c => c.is_final ? c.summary_line : `${c.invite_id} | … in progress`).join("\n"))}</div>`}
     </div>
   </div>
-  <div class="section"><div class="section-head"><h2>Creators</h2><a href="#" data-goto="creators" class="small">Filter and search ›</a></div>${creatorTable(v.creators)}</div>`;
+  <div class="section"><div class="section-head"><h2>Creators</h2><a href="#" data-goto="creators" class="small">Filter and search ›</a></div>${creatorTable(v.creators.slice(0, 8))}
+    ${v.creators.length > 8 ? `<div class="more-row"><button class="btn btn-ghost" data-goto="creators">See all ${v.creators.length} creators ›</button></div>` : ""}</div>`;
 }
 
 function creatorTable(list) {
   if (!list.length) return `<div class="card empty">No creators match.</div>`;
   const auto = current && current.view.auto_creators;
-  return `<div class="table-wrap"><table><thead><tr><th>Invite</th><th>Creator</th><th>Status</th><th>Standard / max</th>${auto ? "<th>Demand (file)</th>" : ""}<th>They asked</th><th>Agreed fee</th><th>Emails</th><th>Next</th><th></th></tr></thead><tbody>
+  return `<div class="table-wrap"><table class="ctable"><thead><tr><th>Invite</th><th>Creator</th><th>Status</th><th>Standard / max</th>${auto ? "<th>Demand (file)</th>" : ""}<th>They asked</th><th>Agreed fee</th><th>Emails</th><th>Next</th><th></th></tr></thead><tbody>
   ${list.map(c => `<tr class="clickable" data-open="${esc(c.invite_id)}">
-    <td class="num">${esc(c.invite_id)}</td>
-    <td>${esc(c.name)}<span class="sub">${esc(c.niche || "")} · ${esc(c.deliverables)}</span></td>
-    <td>${pill(c.status_label, c.tone)}${c.reason ? `<span class="sub">${esc(c.reason)}</span>` : ""}</td>
-    <td class="num">${c.max_fee ? `${inr(c.standard_fee)} / ${inr(c.max_fee)}` : "–"}</td>${auto ? `<td class="small">${esc(c.demand_text || "–")}</td>` : ""}
-    <td class="num">${c.asked ? inr(c.asked) : "–"}</td>
-    <td class="num"><b>${c.final_fee ? inr(c.final_fee) : "–"}</b></td>
-    <td class="num">${c.emails_sent}</td>
-    <td class="small muted">${esc(c.next_step || (c.is_final ? "Done" : ""))}</td>
-    <td><a href="#" data-open="${esc(c.invite_id)}" class="small">Open ›</a></td></tr>`).join("")}
+    <td class="num c-id">${esc(c.invite_id)}</td>
+    <td class="c-name">${esc(c.name)}<span class="sub">${[c.niche, c.deliverables].filter(Boolean).map(esc).join(" · ")}</span></td>
+    <td class="c-status">${pill(c.status_label, c.tone)}${c.reason ? `<span class="sub">${esc(c.reason)}</span>` : ""}</td>
+    <td class="num" data-label="Standard / max">${c.max_fee ? `${inr(c.standard_fee)} / ${inr(c.max_fee)}` : "–"}</td>${auto ? `<td class="small" data-label="Demand">${esc(c.demand_text || "–")}</td>` : ""}
+    <td class="num" data-label="They asked">${c.asked ? inr(c.asked) : "–"}</td>
+    <td class="num" data-label="Agreed fee"><b>${c.final_fee ? inr(c.final_fee) : "–"}</b></td>
+    <td class="num" data-label="Emails">${c.emails_sent}</td>
+    <td class="small muted c-next">${esc(c.next_step || (c.is_final ? "Done" : ""))}</td>
+    <td class="c-open"><a href="#" data-open="${esc(c.invite_id)}" class="small nowrap">Open ›</a></td></tr>`).join("")}
   </tbody></table></div>`;
 }
 
