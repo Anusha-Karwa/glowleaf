@@ -146,14 +146,17 @@ function renderNew(error) {
   <p class="muted">Upload the roster. We check the whole file before anything happens, so no creator is contacted until you've reviewed it and pressed Launch.</p>
   ${stepper(1)}
   <div class="grid g2">
-    <div class="card">
+    <div class="card upload-card">
       <h2>Upload the roster</h2>
+      <p class="muted small" style="margin:0">One Excel file with the Creators and Invitations sheets.</p>
       ${error ? `<div class="callout bad" style="margin-top:12px">${esc(error)}</div>` : ""}
-      <label class="drop" id="drop" for="file" style="margin-top:14px">
-        <strong>Drop the .xlsx file here</strong><span class="muted small">or click to choose a file</span>
-        <div id="chosen" class="small" style="margin-top:8px"></div>
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".xlsx,.xlsm,.xls" aria-label="Choose the roster Excel file">
+        <span class="drop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></span>
+        <span class="drop-title">Drag &amp; drop your roster here, or <u>browse</u></span>
+        <span class="drop-hint">Excel .xlsx · up to 5 MB</span>
       </label>
-      <input type="file" id="file" accept=".xlsx,.xlsm,.xls" hidden>
+      <div id="chosen"></div>
       <label class="field">Your email
         <input type="email" id="uploader" placeholder="manager@glowleaf.in" autocomplete="email">
         <span class="muted small" style="font-weight:400">Used only if the file has problems and lists no valid manager email.</span>
@@ -178,7 +181,14 @@ function renderNew(error) {
   </div>`;
   const file = document.getElementById("file"), drop = document.getElementById("drop"), btn = document.getElementById("check");
   let chosen = null;
-  const pick = f => { chosen = f; document.getElementById("chosen").innerHTML = f ? `Selected: <b>${esc(f.name)}</b> (${Math.ceil(f.size / 1024)} KB)` : ""; btn.disabled = !f; };
+  const pick = f => {
+    chosen = f || null;
+    const box = document.getElementById("chosen");
+    box.innerHTML = f ? `<div class="file-chip"><span class="xl">XLSX</span><span class="meta"><b>${esc(f.name)}</b><span>${f.size < 1024 ? f.size + " bytes" : Math.ceil(f.size / 1024) + " KB"} · ready to check</span></span><button type="button" class="icon-btn" id="clearfile" aria-label="Remove this file">×</button></div>` : "";
+    drop.style.display = f ? "none" : "";
+    btn.disabled = !f;
+    if (f) document.getElementById("clearfile").onclick = () => { file.value = ""; pick(null); };
+  };
   file.onchange = () => pick(file.files[0]);
   ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));

@@ -109,9 +109,23 @@ code { font-family: var(--mono); font-size: 13px; background: var(--sage-soft); 
 .stepper div.done b::after { content: " ✓"; color: var(--good); }
 
 /* upload */
-.drop { border: 2px dashed var(--sage); border-radius: 16px; padding: 34px 20px; text-align: center; background: var(--paper-2); cursor: pointer; transition: background .15s, border-color .15s; }
-.drop.over { background: var(--sage-soft); border-color: var(--leaf); }
-.drop strong { display: block; font-size: 16px; margin-bottom: 4px; }
+.drop { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 190px; margin-top: 16px; padding: 28px 20px; text-align: center; border: 2px dashed var(--sage); border-radius: 16px; background: var(--paper-2); cursor: pointer; transition: background .15s, border-color .15s, box-shadow .15s; }
+.drop:hover { border-color: var(--leaf-2); background: var(--sage-soft); }
+.drop:focus-within, .drop.over { border-color: var(--leaf); background: var(--sage-soft); box-shadow: 0 0 0 4px color-mix(in srgb, var(--sage) 35%, transparent); }
+.drop-icon { width: 52px; height: 52px; border-radius: 14px; display: grid; place-items: center; background: var(--paper); border: 1px solid var(--line); color: var(--leaf); margin-bottom: 6px; }
+.drop-icon svg { width: 26px; height: 26px; }
+.drop-title { font-size: 16px; font-weight: 600; color: var(--ink); }
+.drop-title u { color: var(--leaf-2); text-underline-offset: 3px; }
+.drop-hint { font-size: 13px; color: var(--muted); }
+.drop input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.file-chip { display: flex; align-items: center; gap: 12px; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.file-chip .xl { width: 38px; height: 38px; border-radius: 9px; background: var(--good-bg); color: var(--good); display: grid; place-items: center; font: 700 11px var(--sans); flex: none; }
+.file-chip .meta { min-width: 0; flex: 1; }
+.file-chip .meta b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip .meta span { font-size: 12px; color: var(--muted); }
+.icon-btn { border: 1px solid var(--line); background: var(--paper); color: var(--muted); width: 32px; height: 32px; border-radius: 50%; cursor: pointer; font-size: 16px; line-height: 1; flex: none; }
+.icon-btn:hover { color: var(--bad); border-color: var(--bad); }
+.upload-card h2 { margin-bottom: 4px; }
 .field { display: block; margin-top: 14px; font-weight: 600; font-size: 14px; }
 .field input, .field textarea { display: block; width: 100%; margin-top: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: 14px var(--sans); }
 .field input:focus, .field textarea:focus, .composer textarea:focus { outline: 2px solid var(--sage); border-color: var(--leaf); }
