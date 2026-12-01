@@ -160,13 +160,13 @@ function progressBar(g) {
   return `<div class="mini-bar">${seg(g.confirmed, "b-good")}${seg(g.in_progress, "b-info")}${seg(g.needs_you, "b-warn")}${seg(g.declined, "b-bad")}${seg(g.no_response, "b-muted")}</div>`;
 }
 function campaignRows(list) {
-  return `<div class="table-wrap"><table class="ctable camp-table"><thead><tr><th>Campaign</th><th>Status</th><th>Progress</th><th>Confirmed</th><th>Waiting on you</th><th>Committed</th></tr></thead><tbody>
+  return `<div class="table-wrap"><table class="ctable camp-table"><thead><tr><th>Campaign</th><th>Status</th><th>Progress</th><th>Confirmed</th><th>Needs you</th><th>Committed</th></tr></thead><tbody>
   ${list.map(c => { const g = c.groups || {}; return `<tr class="clickable" data-href="#/c/${esc(c.id)}">
-    <td class="c-name"><a href="#/c/${esc(c.id)}" class="row-link" title="${esc(c.title)}">${esc(shortTitle(c.title))}</a><span class="sub">${esc(c.file || "")} · ${esc(fmtDate(c.updated))}</span></td>
+    <td class="c-name"><a href="#/c/${esc(c.id)}" class="row-link" title="${esc(c.title)}">${esc(shortTitle(c.title))}</a><span class="sub ellipsis" title="${esc(c.file || "")}">${esc(fmtDate(c.updated))} · ${esc(c.file || "")}</span></td>
     <td class="c-status">${pill(c.status_label, TONE[c.status] || "neutral")}</td>
     <td data-label="Progress" class="c-progress">${c.status === "REJECTED" ? `<span class="small muted">File had problems; nothing sent</span>` : `${progressBar(g)}<span class="sub">${(g.total || 0) - (g.in_progress || 0)} of ${g.total || 0} final</span>`}</td>
     <td class="num" data-label="Confirmed">${g.confirmed || 0} / ${g.total || 0}</td>
-    <td class="num" data-label="Waiting on you">${g.needs_you ? `<span class="count-warn">${g.needs_you}</span>` : "0"}</td>
+    <td class="num" data-label="Needs you">${g.needs_you ? `<span class="count-warn">${g.needs_you}</span>` : "0"}</td>
     <td class="num" data-label="Committed"><b>${inr(c.committed || 0)}</b></td></tr>`; }).join("")}
   </tbody></table></div>`;
 }
@@ -179,11 +179,12 @@ function greeting() {
 }
 
 function drawHome(list) {
-  const sum = k => list.reduce((n, c) => n + ((c.groups || {})[k] || 0), 0);
+  const launched = list.filter(c => ["RUNNING", "PAUSED", "COMPLETE"].includes(c.status));   // drafts and rejected files contacted nobody
+  const sum = k => launched.reduce((n, c) => n + ((c.groups || {})[k] || 0), 0);
   const active = list.filter(c => ["RUNNING", "PAUSED"].includes(c.status));
-  const committed = list.reduce((n, c) => n + (c.committed || 0), 0);
+  const committed = launched.reduce((n, c) => n + (c.committed || 0), 0);
   const total = sum("total"), confirmed = sum("confirmed"), waiting = sum("needs_you"), inOutreach = sum("in_progress");
-  const queue = list.filter(c => (c.groups || {}).needs_you).slice(0, 6);
+  const queue = launched.filter(c => (c.groups || {}).needs_you).slice(0, 6);
   const today = new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" });
   const kpi = (label, value, note, tone) => `<div class="card kpi ${tone ? "kpi-" + tone : ""}"><span class="kpi-label">${label}</span><span class="kpi-value">${value}</span><span class="kpi-note">${note}</span></div>`;
   $app.innerHTML = `
@@ -192,7 +193,7 @@ function drawHome(list) {
     <div class="row"><a class="btn btn-ghost" href="#/campaigns">All campaigns</a><a class="btn btn-primary" href="#/new">+ New campaign</a></div>
   </div>
   <div class="kpis section">
-    ${kpi("Active campaigns", active.length, `${list.length} in total`)}
+    ${kpi("Active campaigns", active.length, `${launched.length} launched · ${list.length} in total`)}
     ${kpi("Creators in outreach", inOutreach, `${total} invited overall`, inOutreach ? "info" : "")}
     ${kpi("Deals confirmed", confirmed, total ? `${Math.round((confirmed / total) * 100)}% of invitations` : "no invitations yet", "good")}
     ${kpi("Committed spend", inr(committed), "0 deals above approved max", "")}
