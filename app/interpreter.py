@@ -343,7 +343,187 @@ def verify_quotes(interp: Interpretation, cleaned_reply: str) -> Interpretation:
 
 
 def make_interpreter(settings) -> Interpreter:
-    if settings.use_claude:
-        return ClaudeInterpreter(settings.ANTHROPIC_API_KEY, settings.INTERPRETER_MODEL,
-                                 settings.INTERPRETER_FALLBACK_MODEL)
+    """INTERPRETER=auto picks Gemini if GEMINI_API_KEY is set, else Claude if ANTHROPIC_API_KEY is set,
+    else the rule reader. AI readers are always paired with the rule reader (SafeInterpreter)."""
+    choice = settings.INTERPRETER
+    if choice == "gemini" or (choice == "auto" and settings.GEMINI_API_KEY):
+        return SafeInterpreter(GeminiInterpreter(settings.GEMINI_API_KEY or "missing", settings.GEMINI_MODEL,
+                                                 settings.GEMINI_FALLBACK_MODEL or None))
+    if choice == "claude" or (choice == "auto" and settings.ANTHROPIC_API_KEY):
+        return SafeInterpreter(ClaudeInterpreter(settings.ANTHROPIC_API_KEY, settings.INTERPRETER_MODEL,
+                                                 settings.INTERPRETER_FALLBACK_MODEL))
     return RuleInterpreter()
+
+
+# --------------------------------------------------------------------------- Gemini
+JSON_FORMAT = """Return ONLY a JSON object with exactly these keys:
+{"intent": "accept" | "counter" | "decline" | "question" | "unclear" | "auto_reply",
+ "opt_out": true | false, "opt_out_quote": string or null,
+ "asked_fee_inr": integer or null, "fee_is_range": true | false, "fee_currency": "INR" | "USD" | "OTHER" | null,
+ "fee_quote": string or null,
+ "accepts_current_offer": true | false, "accept_quote": string or null,
+ "off_brief_requests": [{"type": "exclusivity" | "content_usage_rights" | "deliverable_change" | "deadline_change" | "payment_terms" | "other", "quote": string}],
+ "question_topic": "deadline" | "deliverables" | "campaign" | "product" | "fee" | "other" | "none",
+ "confidence": "high" | "medium" | "low", "notes": string or null}"""
+
+_INTENT_SYNONYMS = {"accepted": "accept", "yes": "accept", "agree": "accept", "countered": "counter", "counteroffer": "counter",
+                    "counter_offer": "counter", "negotiate": "counter", "declined": "decline", "reject": "decline",
+                    "no": "decline", "ask": "question", "questions": "question", "ambiguous": "unclear",
+                    "autoreply": "auto_reply", "out_of_office": "auto_reply", "ooo": "auto_reply"}
+
+
+def _coerce(raw: dict) -> Interpretation:
+    """Validate a model's JSON into an Interpretation, tolerating small naming slips."""
+    d = dict(raw)
+    it = str(d.get("intent", "unclear")).strip().lower().replace(" ", "_").replace("-", "_")
+    d["intent"] = _INTENT_SYNONYMS.get(it, it)
+    fee = d.get("asked_fee_inr")
+    if isinstance(fee, str):
+        digits = re.sub(r"[^\d]", "", fee)
+        d["asked_fee_inr"] = int(digits) if digits else None
+    elif isinstance(fee, float):
+        d["asked_fee_inr"] = int(fee)
+    if d.get("fee_currency") not in (None, "INR", "USD", "OTHER"):
+        d["fee_currency"] = "OTHER"
+    d["off_brief_requests"] = [o for o in (d.get("off_brief_requests") or []) if isinstance(o, dict) and o.get("quote")]
+    for o in d["off_brief_requests"]:
+        if o.get("type") not in ("exclusivity", "content_usage_rights", "deliverable_change", "deadline_change", "payment_terms", "other"):
+            o["type"] = "other"
+    if d.get("question_topic") not in ("deadline", "deliverables", "campaign", "product", "fee", "other", "none"):
+        d["question_topic"] = "other" if d.get("question_topic") else "none"
+    if d.get("confidence") not in ("high", "medium", "low"):
+        d["confidence"] = "medium"
+    d.pop("verification_problem", None)
+    allowed = set(Interpretation.model_fields)
+    return Interpretation(**{k: v for k, v in d.items() if k in allowed})
+
+
+class GeminiInterpreter:
+    """Gemini through its OpenAI-compatible endpoint (the API key is sent as a Bearer token)."""
+
+    BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+    def __init__(self, api_key: str, model: str = "gemini-3.8-flash", fallback_model: Optional[str] = "gemini-flash-latest",
+                 timeout: float = 25.0, base_url: Optional[str] = None):
+        import httpx
+
+        self._httpx = httpx
+        self.client = httpx.Client(base_url=base_url or self.BASE, timeout=timeout,
+                                   headers={"Authorization": f"Bearer {api_key}"})
+        self.model = model
+        self.fallback_model = fallback_model
+        self.name = f"gemini:{model}"
+
+    def _call(self, model: str, messages: list[dict]) -> str:
+        r = self.client.post("/chat/completions", json={
+            "model": model, "messages": messages, "reasoning_effort": "low", "temperature": 0,
+            "response_format": {"type": "json_object"}})
+        if r.status_code != 200:
+            raise InterpreterError(f"{model}: HTTP {r.status_code}")
+        data = r.json()
+        try:
+            return data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise InterpreterError(f"{model}: unexpected response shape")
+
+    def interpret(self, cleaned_reply: str, ctx: InterpretContext) -> Interpretation:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT + "\n\n" + JSON_FORMAT},
+                    {"role": "user", "content": build_user_message(cleaned_reply, ctx)}]
+        errors = []
+        for model in [self.model] + ([self.fallback_model] if self.fallback_model else []):
+            for attempt in range(2):          # one repair retry per model
+                try:
+                    text = self._call(model, messages)
+                    import json as _json
+                    return _coerce(_json.loads(text.strip().removeprefix("```json").removesuffix("```").strip()))
+                except InterpreterError as exc:
+                    errors.append(str(exc))
+                    if "HTTP 4" in str(exc) and "HTTP 429" not in str(exc):
+                        break                 # bad request / not found: try the next model
+                except self._httpx.HTTPError as exc:
+                    errors.append(f"{model}: {type(exc).__name__}")
+                except Exception as exc:      # invalid JSON or schema
+                    errors.append(f"{model}: invalid output ({type(exc).__name__})")
+        raise InterpreterError("; ".join(errors) or "Gemini failed")
+
+
+class SafeInterpreter:
+    """AI reader + rule reader together.
+
+    - The AI's reading decides intent and fee (it copes with new phrasing).
+    - Opt-outs and off-brief requests count if EITHER reader finds them with a verified quote,
+      because missing one is a kill criterion (K2 / K4).
+    - If the AI is unavailable, the rule reader is used on its own, so a provider outage never
+      stops a campaign. (Both are recorded in the interpretation notes.)
+    """
+
+    def __init__(self, primary, backup=None):
+        self.primary = primary
+        self.backup = backup or RuleInterpreter()
+        self.name = f"{primary.name}+{self.backup.name}"
+        self.last_source = None
+
+    def interpret(self, cleaned_reply: str, ctx: InterpretContext) -> Interpretation:
+        rules = verify_quotes(self.backup.interpret(cleaned_reply, ctx), cleaned_reply)
+        try:
+            ai = verify_quotes(self.primary.interpret(cleaned_reply, ctx), cleaned_reply)
+        except InterpreterError as exc:
+            self.last_source = "rules"
+            rules.notes = ((rules.notes or "") + f" | AI unavailable ({str(exc)[:120]}); rule reader used").strip(" |")
+            return rules
+        self.last_source = "ai"
+        out = ai.model_copy(deep=True)
+        if rules.opt_out and not out.opt_out:
+            out.opt_out, out.opt_out_quote = True, rules.opt_out_quote
+            out.notes = ((out.notes or "") + " | opt-out caught by the rule reader").strip(" |")
+        have = {o.type for o in out.off_brief_requests}
+        extra = [o for o in rules.off_brief_requests if o.type not in have]
+        if extra:
+            out.off_brief_requests = out.off_brief_requests + extra
+            out.notes = ((out.notes or "") + " | off-brief request caught by the rule reader").strip(" |")
+        if out.intent != rules.intent or out.asked_fee_inr != rules.asked_fee_inr:
+            out.notes = ((out.notes or "") + f" | rule reader saw {rules.intent}/{rules.asked_fee_inr}").strip(" |")
+        return out
+
+
+class PrefetchingInterpreter:
+    """Reads several replies in parallel before the engine processes them one by one.
+
+    The engine processes invitations sequentially (each is its own small transaction). With an AI
+    reader that takes seconds per call, the engine first asks this wrapper to read every reply in
+    the batch concurrently; the sequential pass then finds each reading ready in the cache.
+    """
+
+    def __init__(self, inner, workers: int = 8):
+        self.inner = inner
+        self.workers = workers
+        self.name = getattr(inner, "name", "?")
+        self._cache: dict = {}
+
+    @staticmethod
+    def _key(text: str, ctx: InterpretContext):
+        return (text, ctx.invite_id, ctx.current_offer, ctx.counter_used)
+
+    def prefetch(self, items: list[tuple[str, InterpretContext]]) -> None:
+        if isinstance(self.inner, RuleInterpreter) or len(items) < 2:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        def run(item):
+            text, ctx = item
+            try:
+                return self._key(text, ctx), self.inner.interpret(text, ctx)
+            except Exception as exc:     # kept and re-raised when the engine asks for this reading
+                return self._key(text, ctx), exc
+
+        with ThreadPoolExecutor(min(self.workers, len(items))) as ex:
+            for k, v in ex.map(run, items):
+                self._cache[k] = v
+
+    def interpret(self, cleaned_reply: str, ctx: InterpretContext) -> Interpretation:
+        v = self._cache.pop(self._key(cleaned_reply, ctx), None)
+        if v is None:
+            return self.inner.interpret(cleaned_reply, ctx)
+        if isinstance(v, Exception):
+            raise v
+        return v

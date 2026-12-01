@@ -27,7 +27,7 @@ from .email_provider import (EmailProvider, InboundEmail, PermanentInboxError, P
                              TransientInboxError, TransientSendError)
 from .graph import GraphDeps, PlannedEmail, build_graph
 from .guard import GuardContext, OutgoingEmail, check
-from .interpreter import OPT_OUT, PROMPT_VERSION, Interpreter
+from .interpreter import OPT_OUT, PROMPT_VERSION, InterpretContext, Interpreter, PrefetchingInterpreter
 from .models import FINAL_STATUSES, InvitationState
 from .roster import rejection_recipients, validate_roster
 from .templates import (render_creator, render_escalation, render_late_reply, render_rejection, render_summary,
@@ -45,7 +45,7 @@ class Engine:
         self.s = settings
         self.db = db
         self.provider = provider
-        self.interpreter = interpreter
+        self.interpreter = PrefetchingInterpreter(interpreter)
         self.clock = clock
         self.sleep = sleep
         self.lock = threading.RLock()
@@ -57,7 +57,7 @@ class Engine:
             t_giveup=timedelta(minutes=settings.T_GIVEUP_MINUTES),
             reminder_min_lead=timedelta(minutes=settings.REMINDER_MIN_LEAD_MINUTES),
         )
-        self.graph = build_graph(GraphDeps(interpreter=interpreter, cfg=self.cfg,
+        self.graph = build_graph(GraphDeps(interpreter=self.interpreter, cfg=self.cfg,
                                            max_llm_calls=settings.MAX_LLM_CALLS_PER_INVITE,
                                            guard_ctx=self._planning_guard_ctx))
         self._crash_after_provider_send = False   # test hook: simulate a crash mid-send
@@ -201,6 +201,7 @@ class Engine:
                     continue
             groups.setdefault((run_id, invite_id), []).append(m)
 
+        self._prefetch(groups)
         for (run_id, invite_id), batch in groups.items():
             st = self.db.load_state(run_id, invite_id)
             run = self.db.run(run_id)
@@ -217,6 +218,22 @@ class Engine:
                                          "bodies": [m.body for m in other], "message_ids": [m.message_id for m in other],
                                          "thread_excerpt": self._thread_excerpt(st)},
                                     inbound=other, outcome="sender_mismatch")
+
+    def _prefetch(self, groups) -> None:
+        """Read every reply in this batch in parallel (AI readers take seconds per call)."""
+        items = []
+        for (run_id, invite_id), batch in groups.items():
+            st = self.db.load_state(run_id, invite_id)
+            run = self.db.run(run_id)
+            if st is None or st.is_final or run["status"] == "COMPLETE" or st.llm_calls >= self.s.MAX_LLM_CALLS_PER_INVITE:
+                continue
+            ok = [m for m in batch if m.sender.lower() == st.creator_email.lower() and not m.auto_submitted]
+            if not ok:
+                continue
+            cleaned = "\n\n".join(b for b in (clean_reply(m.body) for m in ok) if b)
+            items.append((cleaned, InterpretContext(st.invite_id, st.campaign, st.deliverables, st.post_deadline,
+                                                    st.current_offer, st.counter_used)))
+        self.interpreter.prefetch(items)
 
     def _handle_creator_messages(self, run, st: InvitationState, msgs: list[InboundEmail], now: datetime) -> None:
         headered_auto = [m for m in msgs if m.auto_submitted]

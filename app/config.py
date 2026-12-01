@@ -67,7 +67,10 @@ class Settings:
     IMAP_USER: str = ""
     IMAP_PASSWORD: str = ""
 
-    INTERPRETER: str = "auto"             # auto | rules | claude
+    INTERPRETER: str = "auto"             # auto | rules | gemini | claude
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_FALLBACK_MODEL: str = "gemini-flash-latest"
     ANTHROPIC_API_KEY: str = ""
     INTERPRETER_MODEL: str = "claude-opus-5-5"
     INTERPRETER_FALLBACK_MODEL: str = "claude-sonnet-5-5"
@@ -86,6 +89,10 @@ class Settings:
     @property
     def retry_delays(self) -> list[float]:
         return [float(x) for x in self.SEND_RETRY_DELAYS.split(",") if x.strip()]
+
+    @property
+    def use_ai(self) -> bool:
+        return self.INTERPRETER in ("gemini", "claude") or (self.INTERPRETER == "auto" and bool(self.GEMINI_API_KEY or self.ANTHROPIC_API_KEY))
 
     @property
     def use_claude(self) -> bool:
