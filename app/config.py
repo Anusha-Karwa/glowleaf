@@ -92,6 +92,18 @@ class Settings:
         return [float(x) for x in self.SEND_RETRY_DELAYS.split(",") if x.strip()]
 
     @property
+    def live_email(self) -> bool:
+        """Real emails go out (and replies are read) only when a mailbox is configured."""
+        return self.EMAIL_PROVIDER == "smtp_imap" and bool(self.SMTP_USER and self.SMTP_PASSWORD)
+
+    @property
+    def sender_address(self) -> str:
+        # Gmail only sends as the account (or a verified alias): default to the mailbox itself
+        if self.EMAIL_FROM_ADDRESS and not self.EMAIL_FROM_ADDRESS.endswith(".example"):
+            return self.EMAIL_FROM_ADDRESS
+        return self.SMTP_USER or self.EMAIL_FROM_ADDRESS
+
+    @property
     def use_ai(self) -> bool:
         return self.INTERPRETER in ("gemini", "claude") or (self.INTERPRETER == "auto" and bool(self.GEMINI_API_KEY or self.ANTHROPIC_API_KEY))
 

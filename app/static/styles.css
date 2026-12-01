@@ -322,3 +322,9 @@ a.stat.bad:not(.quiet):hover { background: var(--bad-bg); } a.stat.bad:not(.quie
 
 .auto-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .auto-banner .btn { margin-left: 8px; }
+
+.sandbox-pill.live { color: var(--good); background: var(--good-bg); }
+.live-banner { align-items: center; }
+.live-banner { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; }
+.live-banner > span:not(.spinner) { min-width: 0; }
+@media (max-width: 600px) { .live-banner { grid-template-columns: auto 1fr; } .live-banner .btn { grid-column: 1 / -1; justify-self: start; } }

@@ -78,7 +78,7 @@ class Engine:
             res = validate_roster(content, suppressed=self.db.suppressed_emails(), today=now.date())
             run_id = f"run-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
             report = res.to_dict()
-            report["auto_creators"] = res.has_demands
+            report["auto_creators"] = res.has_demands and self.auto_creators   # never with live email
             plan = report.get("partial") or {}
             if not res.ok and skip_incomplete and plan.get("possible"):
                 return self._load_partial(res, report, plan, run_id, filename, uploader_email, now, confirm)

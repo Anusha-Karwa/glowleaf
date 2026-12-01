@@ -52,6 +52,23 @@ in Postgres and available on any device:
 
 Without a database, each campaign is kept in the browser as a signed snapshot.
 
+## Live email (real emails, real replies)
+
+Set these in Vercel → Settings → Environment Variables, then redeploy:
+
+| Variable | Value |
+|---|---|
+| `EMAIL_PROVIDER` | `smtp_imap` |
+| `SMTP_USER` | the Gmail address that sends and receives, e.g. `glowleaf.outreach@gmail.com` |
+| `SMTP_PASSWORD` | a Gmail **App Password** (Google Account → Security → 2-Step Verification → App passwords) |
+| optional `T_REMIND_MINUTES`, `T_GIVEUP_MINUTES`, `T_HARD_MINUTES`, `OUTREACH_WINDOW_MINUTES` | shorter timers for testing, e.g. 5, 5, 20, 30 |
+
+How live mode works:
+- Invitations, reminders, counter-offers and confirmations go to the **real addresses in the roster**. Escalations and the summary go to the manager's real address.
+- Creators negotiate by **replying to the email**. The dashboard checks the inbox every 15 seconds while it's open. `GET /api/sync` does the same for a scheduler; point a free cron service at it every minute so campaigns keep moving when nobody has the page open.
+- Replies are matched to the creator by the email thread and the `[INV-xxx]` subject, and only from the creator's own address. Bounces escalate as "unreachable". Opt-outs are honoured across campaigns.
+- In live mode the clock is real time, and the sandbox controls (time travel, replying as a creator, automatic creators) are switched off. `/api/process` always stays simulated, because a grading script can't wait for real people.
+
 ## Automatic creators (the `creator_demand` column)
 
 Add an optional `creator_demand` column (to either sheet) and every creator replies **by

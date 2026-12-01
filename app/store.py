@@ -113,6 +113,12 @@ class PostgresStore:
         return [{"id": r[0], "title": r[1], "file": r[2], "status": r[3], "groups": r[4], "committed": r[5],
                  "updated": r[6].isoformat()} for r in rows]
 
+    def ids_with_status(self, statuses: tuple[str, ...]) -> list[str]:
+        self.ensure_schema()
+        with self._conn() as c:
+            return [r[0] for r in c.execute("SELECT id FROM campaigns WHERE status = ANY(%s) ORDER BY updated_at",
+                                            (list(statuses),)).fetchall()]
+
     def get(self, cid: str) -> Optional[tuple[bytes, int, dict]]:
         """(engine state bytes, version, view) or None."""
         self.ensure_schema()

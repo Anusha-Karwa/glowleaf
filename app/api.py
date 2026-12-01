@@ -78,9 +78,17 @@ def build_engine(settings: Optional[Settings] = None) -> Engine:
 _DEFAULT_STORE = object()
 
 
-def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI:
+def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=None) -> FastAPI:
+    """`mailbox`: a live mailbox (send + read). Normally built from settings; tests pass a fake one."""
     eng = engine or build_engine()
     store = make_store() if store is _DEFAULT_STORE else store   # None = campaigns kept in the browser
+    # Live email: real emails to the addresses in the roster, real replies read from the mailbox.
+    # Needs a mailbox (EMAIL_PROVIDER=smtp_imap + credentials) and the database (campaigns must persist).
+    live = (eng.s.live_email or mailbox is not None) and store is not None
+    smtp = None
+    if live:
+        from .email_provider import SMTPIMAPProvider
+        smtp = mailbox or SMTPIMAPProvider(eng.s)
     stop = threading.Event()
 
     def worker():
@@ -213,7 +221,7 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
             if got is None:
                 raise HTTPException(404, "Campaign not found. It may have been deleted.")
             state, version, _ = got
-            engine = snapshot.new_engine(eng.s, state)
+            engine = snapshot.new_engine(eng.s, state, live=live, smtp=smtp)
             return engine, cid, version
         try:
             engine = snapshot.load(str(body.get("snapshot") or ""), eng.s)
@@ -226,7 +234,33 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
 
     @app.get("/api/config")
     def config():
-        return {"ok": True, "storage": "database" if store is not None else "browser"}
+        return {"ok": True, "storage": "database" if store is not None else "browser",
+                "email": "live" if live else "sandbox",
+                "sender": eng.s.sender_address if live else None,
+                "timers": {"remind": eng.s.T_REMIND_MINUTES, "giveup": eng.s.T_GIVEUP_MINUTES,
+                           "hard_stop": eng.s.T_HARD_MINUTES, "window": eng.s.OUTREACH_WINDOW_MINUTES},
+                "problem": ("Live email needs the database (Neon) to be connected." if eng.s.live_email and store is None else None)}
+
+    def _sync(cid: Optional[str] = None) -> dict:
+        from .live import sync_all
+        result = sync_all(store, eng.s, smtp) if live else {"inbox": "sandbox"}
+        if cid and store is not None:
+            got = store.get(cid)
+            if got is None:
+                raise HTTPException(404, "Campaign not found.")
+            return {"ok": True, "id": cid, "storage": "database", "sync": result, "view": got[2]}
+        return {"ok": True, "sync": result}
+
+    @app.post("/api/campaign/sync")
+    async def campaign_sync(request: Request):
+        """Live email: read new replies and move running campaigns forward (the dashboard calls this)."""
+        body = await _json(request)
+        return _sync(str(body.get("id") or "") or None)
+
+    @app.get("/api/sync")
+    def sync_get():
+        """For a scheduler (e.g. a free cron service every minute): keeps live campaigns moving."""
+        return _sync()
 
     @app.get("/api/campaigns")
     def campaigns_list():
@@ -264,7 +298,7 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
     async def campaign_check(file: Optional[UploadFile] = File(None), uploader_email: str = Form("")):
         """Step 1: check the roster. Nothing is sent to creators here."""
         content, name = await _read_upload(file)
-        engine = snapshot.new_engine(eng.s)
+        engine = snapshot.new_engine(eng.s, live=live, smtp=smtp)
         if store is not None:
             now = engine.clock.now().isoformat()
             with engine.db.tx() as c:
@@ -324,6 +358,8 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
     @app.post("/api/campaign/reply")
     async def campaign_reply(request: Request):
         """Sandbox: play a creator replying to the latest email they received."""
+        if live:
+            raise HTTPException(400, "Live email is on: creators reply by real email, to the address the invitation came from.")
         body = await _json(request)
         engine, run_id, version = _load(body)
         inv = str(body.get("invite_id") or "")
@@ -351,6 +387,8 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
     @app.post("/api/campaign/advance")
     async def campaign_advance(request: Request):
         """Sandbox: move the campaign clock forward (minutes), or to the end of the window."""
+        if live:
+            raise HTTPException(400, "Live email is on: the clock is real time, so it can't be moved forward.")
         body = await _json(request)
         engine, run_id, version = _load(body)
         run = engine.db.run(run_id)

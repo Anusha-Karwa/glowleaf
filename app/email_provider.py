@@ -46,6 +46,8 @@ class InboundEmail:
     in_reply_to: Optional[str] = None
     references: list[str] = field(default_factory=list)
     auto_submitted: bool = False
+    uid: Optional[str] = None          # IMAP UID, so the message can be marked read once processed
+    is_bounce: bool = False            # a delivery failure notice (mailer-daemon)
 
 
 class EmailProvider(Protocol):
@@ -154,18 +156,18 @@ class SMTPIMAPProvider:
     def send(self, *, to: str, subject: str, body: str, in_reply_to: Optional[str], now: datetime,
              idempotency_key: str) -> str:
         msg = EmailMessage()
-        msg["From"] = email.utils.formataddr((self.s.EMAIL_FROM_NAME, self.s.EMAIL_FROM_ADDRESS))
+        msg["From"] = email.utils.formataddr((self.s.EMAIL_FROM_NAME, self.s.sender_address))
         msg["To"] = to
         msg["Subject"] = subject
         # deterministic Message-ID from the idempotency key, so a resend is recognisable as a duplicate
-        mid = f"<{uuid.uuid5(uuid.NAMESPACE_URL, idempotency_key).hex}@{self.s.EMAIL_FROM_ADDRESS.split('@')[-1]}>"
+        mid = f"<{uuid.uuid5(uuid.NAMESPACE_URL, idempotency_key).hex}@{self.s.sender_address.split('@')[-1]}>"
         msg["Message-ID"] = mid
         if in_reply_to:
             msg["In-Reply-To"] = in_reply_to
             msg["References"] = in_reply_to
         msg.set_content(body)
         try:
-            with smtplib.SMTP(self.s.SMTP_HOST, self.s.SMTP_PORT, timeout=30) as smtp:
+            with smtplib.SMTP(self.s.SMTP_HOST or "smtp.gmail.com", self.s.SMTP_PORT or 587, timeout=30) as smtp:
                 smtp.starttls()
                 smtp.login(self.s.SMTP_USER, self.s.SMTP_PASSWORD)
                 refused = smtp.send_message(msg)
@@ -181,48 +183,98 @@ class SMTPIMAPProvider:
             raise PermanentSendError(str(exc)) from exc
         return mid
 
-    def fetch_new(self, now: datetime) -> list[InboundEmail]:
+    # ---------------------------------------------------------------- reading replies
+    def _imap(self):
         try:
-            imap = imaplib.IMAP4_SSL(self.s.IMAP_HOST)
-            imap.login(self.s.IMAP_USER, self.s.IMAP_PASSWORD)
+            imap = imaplib.IMAP4_SSL(self.s.IMAP_HOST or "imap.gmail.com", timeout=30)
+            imap.login(self.s.IMAP_USER or self.s.SMTP_USER, self.s.IMAP_PASSWORD or self.s.SMTP_PASSWORD)
         except imaplib.IMAP4.error as exc:
-            raise PermanentInboxError(str(exc)) from exc
+            raise PermanentInboxError(f"inbox login failed: {exc}") from exc
         except OSError as exc:
             raise TransientInboxError(str(exc)) from exc
+        imap.select("INBOX")
+        return imap
+
+    def fetch_new(self, now: datetime) -> list[InboundEmail]:
+        """Unread messages in the inbox, read WITHOUT marking them read (BODY.PEEK).
+        Call mark_seen() once they have been processed and saved."""
+        imap = self._imap()
         out: list[InboundEmail] = []
         try:
-            imap.select("INBOX")
-            _, data = imap.search(None, "UNSEEN")
-            for num in data[0].split():
-                _, msg_data = imap.fetch(num, "(RFC822)")
-                msg = email_lib.message_from_bytes(msg_data[0][1])
-                body = ""
-                if msg.is_multipart():
-                    for part in msg.walk():
-                        if part.get_content_type() == "text/plain":
-                            body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
-                            break
-                    else:
-                        for part in msg.walk():
-                            if part.get_content_type() == "text/html":
-                                body = part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "replace")
-                                break
-                else:
-                    body = msg.get_payload(decode=True).decode(msg.get_content_charset() or "utf-8", "replace")
-                refs = (msg.get("References") or "").split()
-                out.append(InboundEmail(
-                    message_id=msg.get("Message-ID") or f"<{uuid.uuid4().hex}@unknown>",
-                    sender=email.utils.parseaddr(msg.get("From", ""))[1].lower(),
-                    subject=msg.get("Subject", ""), body=body, received_at=now,
-                    in_reply_to=msg.get("In-Reply-To"), references=refs,
-                    auto_submitted=(msg.get("Auto-Submitted", "no").lower() != "no"
-                                    or bool(msg.get("X-Autoreply")) or msg.get("Precedence", "").lower() in ("bulk", "auto_reply")),
-                ))
+            _, data = imap.uid("search", None, "UNSEEN")
+            for uid in (data[0].split() if data and data[0] else [])[-200:]:
+                _, msg_data = imap.uid("fetch", uid, "(BODY.PEEK[])")
+                raw = next((part[1] for part in msg_data if isinstance(part, tuple)), None)
+                if raw is None:
+                    continue
+                out.append(parse_message(raw, now, uid.decode()))
         finally:
             try:
                 imap.logout()
             except Exception:
                 pass
+        return out
+
+    def mark_seen(self, uids: list[str]) -> None:
+        if not uids:
+            return
+        imap = self._imap()
+        try:
+            imap.uid("store", ",".join(uids), "+FLAGS", "(\\Seen)")
+        finally:
+            try:
+                imap.logout()
+            except Exception:
+                pass
+
+
+def _text_of(msg) -> str:
+    if msg.is_multipart():
+        for want in ("text/plain", "text/html"):
+            for part in msg.walk():
+                if part.get_content_type() == want and not part.get_filename():
+                    payload = part.get_payload(decode=True) or b""
+                    return payload.decode(part.get_content_charset() or "utf-8", "replace")
+        return ""
+    payload = msg.get_payload(decode=True) or b""
+    return payload.decode(msg.get_content_charset() or "utf-8", "replace")
+
+
+def parse_message(raw: bytes, now: datetime, uid: Optional[str] = None) -> InboundEmail:
+    from email.header import decode_header, make_header
+    msg = email_lib.message_from_bytes(raw)
+    subject = str(make_header(decode_header(msg.get("Subject", "") or "")))
+    sender = email.utils.parseaddr(msg.get("From", ""))[1].lower()
+    local = sender.split("@")[0]
+    is_bounce = (local in ("mailer-daemon", "postmaster") or msg.get_content_type() == "multipart/report"
+                 or subject.lower().startswith(("delivery status notification", "undeliverable", "mail delivery failed",
+                                                "returned mail", "delivery failure")))
+    refs = (msg.get("References") or "").split()
+    return InboundEmail(
+        message_id=(msg.get("Message-ID") or f"<{uuid.uuid4().hex}@unknown>").strip(),
+        sender=sender, subject=subject, body=_text_of(msg), received_at=now,
+        in_reply_to=(msg.get("In-Reply-To") or "").strip() or None, references=refs,
+        auto_submitted=(msg.get("Auto-Submitted", "no").lower() != "no" or bool(msg.get("X-Autoreply"))
+                        or msg.get("Precedence", "").lower() in ("bulk", "auto_reply", "junk")),
+        uid=uid, is_bounce=is_bounce)
+
+
+class LiveCampaignProvider:
+    """Real sending for one campaign; replies are fetched once for all campaigns (see app/live.py)
+    and handed to each campaign's engine through `pending`."""
+
+    def __init__(self, smtp: "SMTPIMAPProvider"):
+        self.smtp = smtp
+        self.pending: list[InboundEmail] = []
+        self.sent: list[str] = []
+
+    def send(self, **kw) -> str:
+        mid = self.smtp.send(**kw)
+        self.sent.append(kw["to"])
+        return mid
+
+    def fetch_new(self, now: datetime) -> list[InboundEmail]:
+        out, self.pending = self.pending, []
         return out
 
 

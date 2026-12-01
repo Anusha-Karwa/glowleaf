@@ -14,7 +14,8 @@ const store = {
   set(k, v) { mem[k] = v; try { localStorage.setItem(k, v); } catch { /* full or blocked: memory only */ } },
   del(k) { delete mem[k]; try { localStorage.removeItem(k); } catch {} },
 };
-let STORAGE = "browser";             // "database" when the server has Neon configured (see /api/config)
+let STORAGE = "browser";
+let EMAIL = "sandbox", SENDER = null;     // "live": real emails to the roster's addresses, real replies             // "database" when the server has Neon configured (see /api/config)
 const index = () => { try { return JSON.parse(store.get("gl.index") || "[]"); } catch { return []; } };
 async function listCampaigns() {
   if (STORAGE === "database") return (await api("/api/campaigns")).campaigns.map(c => ({ ...c, status_label: STATUS_LABEL[c.status] || c.status }));
@@ -66,7 +67,32 @@ async function api(path, opts = {}) {
 const post = (path, data) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 
 function setNav(name) { document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === name)); }
-function stopAuto() { if (ui.auto) { clearInterval(ui.auto); ui.auto = null; } ui.autoRun = false; }
+function stopAuto() { if (ui.auto) { clearInterval(ui.auto); ui.auto = null; } ui.autoRun = false; if (ui.poll) { clearInterval(ui.poll); ui.poll = null; } }
+
+// Live email: read new replies and move the campaign forward every 15 seconds while it's open.
+async function syncNow(manual) {
+  if (ui.busy || !current) return;
+  const mine = routeId;
+  ui.busy = true;
+  try {
+    const r = await post("/api/campaign/sync", { id: current.id });
+    if (mine !== routeId) return;
+    const before = JSON.stringify(current.view.groups) + current.view.inbox.length + current.view.activity.length;
+    current.view = r.view; ui.lastSync = new Date();
+    const after = JSON.stringify(r.view.groups) + r.view.inbox.length + r.view.activity.length;
+    if (r.sync && r.sync.inbox && r.sync.inbox !== "ok" && r.sync.inbox !== "sandbox") toast(r.sync.inbox);
+    else if (manual) toast(r.sync && r.sync.new_replies ? `${r.sync.new_replies} new repl${r.sync.new_replies === 1 ? "y" : "ies"} processed.` : "Inbox checked: no new replies.");
+    if (before !== after || manual) draw(); else { const t = document.getElementById("lastsync"); if (t) t.textContent = ui.lastSync.toLocaleTimeString(); }
+  } catch (e) { if (manual) toast(e.message); }
+  finally { ui.busy = false; }
+}
+function startLivePolling() {
+  if (ui.poll || EMAIL !== "live") return;
+  ui.poll = setInterval(() => {
+    if (!current || !["RUNNING", "PAUSED"].includes(current.view.status)) { clearInterval(ui.poll); ui.poll = null; return; }
+    if (!document.hidden) syncNow(false);
+  }, 15000);
+}
 
 // Creators reply by themselves (from the roster's demand column): move the clock forward in steps
 // so the replies, decisions, runway and charts update live, until every invitation is final.
@@ -354,7 +380,7 @@ function drawCheck(v) {
   ${c.need_fixing ? `<div class="callout warn section"><b>${c.need_fixing} invitation${c.need_fixing === 1 ? " has" : "s have"} missing or invalid data</b> and won't be contacted. We've emailed ${esc(manager)} the list, as the brief requires. <a href="#/c/${esc(v.run_id)}/problems">See what's wrong →</a></div>` : ""}
   ${c.opted_out.length ? `<div class="callout section"><b>${c.opted_out.length}</b> creator${c.opted_out.length === 1 ? " has" : "s have"} asked not to be emailed before (${esc(c.opted_out.join(", "))}) and won't be contacted.</div>` : ""}
   <div class="card section launch-card">
-    <div><h2>Ready when you are</h2><p class="muted" style="margin:6px 0 0">Launching emails each ready creator their standard fee and starts the 2-hour clock. One reminder at 40 minutes; everyone accounted for by minute 110; then one summary to you.${v.auto_creators ? " <b>Your file has a creator demand column, so creators will reply automatically and the whole negotiation runs by itself.</b>" : ""}</p></div>
+    <div><h2>Ready when you are</h2><p class="muted" style="margin:6px 0 0">Launching emails each ready creator their standard fee and starts the 2-hour clock. One reminder at 40 minutes; everyone accounted for by minute 110; then one summary to you.${v.auto_creators ? " <b>Your file has a creator demand column, so creators will reply automatically and the whole negotiation runs by itself.</b>" : ""}${EMAIL === "live" ? ` <b>Live email is on: real emails will go to the ${c.will_contact} address${c.will_contact === 1 ? "" : "es"} in your file${SENDER ? `, from ${esc(SENDER)}` : ""}.</b>` : ""}</p></div>
     <button class="btn btn-primary btn-lg" id="launch" ${c.will_contact ? "" : "disabled"}>Launch outreach to ${c.will_contact} creator${c.will_contact === 1 ? "" : "s"}</button>
   </div>
   <div class="section-head section"><h2>Ready to launch (${ready.length})</h2></div>
@@ -409,7 +435,7 @@ function clockPanel(v) {
     <div class="clock-top">
       <div><div class="eyebrow">Outreach clock</div><div class="clock-min">${done ? `Complete at minute ${Math.round(v.minute)}` : `Minute ${Math.floor(m)} of ${t.window}`}</div></div>
       <span class="spacer"></span>
-      ${done ? "" : `<div class="row clock-btns">
+      ${done || EMAIL === "live" ? (EMAIL === "live" && !done ? `<span class="muted small">Real time: reminders and give-ups happen on the clock</span>` : "") : `<div class="row clock-btns">
         <button class="btn btn-ghost btn-sm" data-adv="5">+5 min</button>
         <button class="btn btn-ghost btn-sm" data-adv="15">+15 min</button>
         <button class="btn btn-ghost btn-sm" id="auto">${ui.auto ? "Pause" : "▶ Play"}</button>
@@ -421,7 +447,7 @@ function clockPanel(v) {
       <div class="marker below" style="left:${pct(t.remind + t.giveup)}%">No response · ${t.remind + t.giveup}m</div>
       <div class="marker" style="left:${pct(t.hard_stop)}%">All final · ${t.hard_stop}m</div>
     </div>
-    ${done ? "" : `<p class="muted small" style="margin:0">${v.auto_creators ? "Creators reply automatically from your file; the clock moves forward by itself. You can still move it yourself with these buttons." : "Sandbox: no real emails are sent and time is simulated. Move the clock forward here, and reply as any creator from their row."}</p>`}
+    ${done || EMAIL === "live" ? "" : `<p class="muted small" style="margin:0">${v.auto_creators ? "Creators reply automatically from your file; the clock moves forward by itself. You can still move it yourself with these buttons." : "Sandbox: no real emails are sent and time is simulated. Move the clock forward here, and reply as any creator from their row."}</p>`}
   </div>`;
 }
 
@@ -436,6 +462,9 @@ function drawDashboard(v) {
   <p><a href="#/">← Campaigns</a></p>
   <div class="row"><h1>${esc(v.title)}</h1><span class="spacer"></span>${pill(v.status_label, v.status === "COMPLETE" ? "good" : v.status === "PAUSED" ? "warn" : "info")}</div>
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
+  ${EMAIL === "live" ? `<div class="callout info section auto-banner live-banner">${["RUNNING", "PAUSED"].includes(v.status) ? `<span class="spinner"></span>` : ""}
+      <span><b>Live email.</b> Invitations went to the real addresses in your file${SENDER ? ` from <b>${esc(SENDER)}</b>` : ""}. Creators negotiate by replying to that email; ${["RUNNING", "PAUSED"].includes(v.status) ? `replies are checked every 15 seconds (last check <span id="lastsync">${ui.lastSync ? ui.lastSync.toLocaleTimeString() : "just now"}</span>).` : "this campaign is finished."}</span>
+      ${["RUNNING", "PAUSED"].includes(v.status) ? `<button class="btn btn-primary btn-sm" id="checknow">Check for replies now</button>` : ""}</div>` : ""}
   ${v.auto_creators ? `<div class="callout info section auto-banner">${v.status === "RUNNING"
       ? `<span class="spinner"></span> <span><b>Creators are replying automatically</b> from the demand column in your file. Glowleaf reads each reply and negotiates by the rules; watch the runway and charts update. ${ui.autoRun ? "" : `<button class="btn btn-primary btn-sm" id="resume">Continue automatic run</button>`}</span>`
       : `<span><b>This campaign ran automatically:</b> each creator replied according to the demand in your file, and Glowleaf negotiated by the rules. Open any creator to read the full conversation.</span>`}</div>` : ""}
@@ -454,6 +483,9 @@ function drawDashboard(v) {
   document.querySelectorAll("[data-tab]").forEach(x => x.onclick = () => { ui.tab = x.dataset.tab; drawDashboard(current.view); });
   document.querySelectorAll("[data-adv]").forEach(x => x.onclick = () => act("/api/campaign/advance", { minutes: +x.dataset.adv }));
   document.querySelectorAll("[data-goto]").forEach(x => x.onclick = e => { e.preventDefault(); ui.tab = x.dataset.goto; drawDashboard(current.view); window.scrollTo({ top: document.querySelector(".tabs").offsetTop - 70, behavior: "smooth" }); });
+  const checknow = document.getElementById("checknow");
+  if (checknow) checknow.onclick = () => syncNow(true);
+  if (EMAIL === "live" && ["RUNNING", "PAUSED"].includes(v.status)) startLivePolling();
   const resume = document.getElementById("resume");
   if (resume) resume.onclick = () => autoRun();
   const toend = document.getElementById("toend");
@@ -579,7 +611,8 @@ function openCreator(inv, keepScroll) {
   if (!c) return;
   ui.open = inv;
   const prevScroll = keepScroll ? document.querySelector(".drawer-body")?.scrollTop : null;
-  const canReply = current.view.status === "RUNNING" || current.view.status === "PAUSED";
+  const canReply = EMAIL !== "live" && (current.view.status === "RUNNING" || current.view.status === "PAUSED");
+  const liveNote = EMAIL === "live" && !c.is_final ? `<div class="callout info" style="margin-top:18px"><b>Replies arrive by email.</b> ${esc(first(c.name))} negotiates by replying to the email sent to <b>${esc(c.email)}</b>. Their reply appears here within 15 seconds, and Glowleaf answers by email.</div>` : "";
   const thread = c.thread.map(m => {
     if (m.kind === "decision") return `<div class="decision-note t-${m.tone === "info" ? "neutral" : m.tone}">${esc(m.text)}${m.understood ? `<span class="why">How the reply was read: ${esc(readAs(m.understood))}</span>` : ""}<span class="why">${esc(minLabel(m.minute))}</span></div>`;
     if (m.kind === "in") return `<div class="msg in"><div class="meta"><b>${esc(m.from === c.email ? c.name : m.from)}</b><span>${esc(m.label)}</span><span>${esc(minLabel(m.minute))}</span></div><div class="body">${esc(m.body)}</div></div>`;
@@ -604,6 +637,7 @@ function openCreator(inv, keepScroll) {
       <h3>Conversation</h3>
       <p class="muted small">Our emails on the right, the creator's replies on the left, and each decision in between with the reason.</p>
       <div class="convo">${thread || `<p class="muted">Nothing yet.</p>`}</div>
+      ${liveNote}
       ${canReply ? `<div class="composer">
         <b>Reply as ${esc(first(c.name))}</b><p class="muted small" style="margin:4px 0 10px">${c.is_final ? "This invitation is closed. A reply now is logged and, where it matters, forwarded to you; the creator gets no automatic answer." : "In live use the creator replies by email. In this sandbox you play the creator. Try a suggestion or write your own."}</p>
         <div class="chips" style="margin-bottom:10px">${QUICK(c).map(([l, t]) => `<button class="chip" data-quick="${esc(t)}">${esc(l)}</button>`).join("")}</div>
@@ -677,6 +711,12 @@ function renderHow() {
 }
 
 (async () => {
-  try { STORAGE = (await api("/api/config")).storage || "browser"; } catch { STORAGE = "browser"; }
+  try {
+    const cfg = await api("/api/config");
+    STORAGE = cfg.storage || "browser"; EMAIL = cfg.email || "sandbox"; SENDER = cfg.sender;
+    const pill = document.querySelector(".sandbox-pill");
+    if (EMAIL === "live") { pill.textContent = "Live email" + (SENDER ? " · from " + SENDER : ""); pill.classList.add("live"); pill.title = "Real emails are sent to the addresses in your file. Replies are read from this mailbox."; }
+    if (cfg.problem) toast(cfg.problem);
+  } catch { STORAGE = "browser"; }
   route();
 })();
