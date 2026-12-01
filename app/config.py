@@ -71,6 +71,7 @@ class Settings:
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.8-flash"
     GEMINI_FALLBACK_MODEL: str = "gemini-flash-latest"
+    PROCESS_AI_BUDGET_SECONDS: float = 25.0   # /api/process: AI reading time per request, then rule reader
     ANTHROPIC_API_KEY: str = ""
     INTERPRETER_MODEL: str = "claude-opus-5-5"
     INTERPRETER_FALLBACK_MODEL: str = "claude-sonnet-5-5"

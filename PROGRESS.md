@@ -68,3 +68,13 @@ Focus: the core project. Open questions Q1–Q11 → defaults in `DECISIONS.md` 
 **Risks**
 - The 2-hour window will mark slow real creators NO_RESPONSE (24-hour mode is a settings change; see `.env.example`).
 - The rule reader is strong on the phrasings it has seen; unusual phrasing tends to fall to "unclear" (one clarification) or escalation, which is the safe direction.
+
+## Dashboard, database and Gemini (2026-12-01)
+
+- New Creator Studio dashboard (upload → review → launch → track), live on Vercel.
+- Campaigns stored in Neon Postgres (`campaigns`, `campaign_invitations`, `campaign_emails`, `do_not_contact`); verified on the live site.
+- Gemini reply reader with rule-reader safety net. On 128 labelled replies: same decision as a perfect reading 98.4%, 100% opt-out and off-brief recall, 0 false opt-outs. The rule reader alone: 100% on this set.
+- `/api/process` with Gemini: 20-creator mixed campaign, all correct, about 26 s (two runs).
+- Fixed: campaign clock date; opt-outs now shared across campaigns; bounded Gemini retries.
+- Tests: 200 passing (including Postgres tests).
+- Open: Gemini key not yet set in Vercel; graders' input format not yet received; demo video.

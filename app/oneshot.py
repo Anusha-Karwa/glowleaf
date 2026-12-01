@@ -31,7 +31,11 @@ def process(content: bytes, filename: str = "roster.xlsx", uploader_email: str =
                     "EMAIL_PROVIDER": "sandbox", "WORKER_ENABLED": False})
     db = DB(":memory:")
     prov = SandboxEmailProvider(db, s.EMAIL_FROM_ADDRESS)
-    eng = Engine(s, db, prov, make_interpreter(s), ManualClock(utcnow()), sleep=lambda _: None)
+    reader = make_interpreter(s)
+    if hasattr(reader, "deadline"):          # keep the whole request fast for automated callers
+        import time
+        reader.deadline = time.monotonic() + s.PROCESS_AI_BUDGET_SECONDS
+    eng = Engine(s, db, prov, reader, ManualClock(utcnow()), sleep=lambda _: None)
     replies = {k.strip().upper(): [r for r in (v if isinstance(v, list) else [v]) if str(r).strip()]
                for k, v in (replies or {}).items()}
 

@@ -415,8 +415,8 @@ class GeminiInterpreter:
         self.fallback_model = fallback_model
         self.name = f"gemini:{model}"
 
-    def _call(self, model: str, messages: list[dict]) -> str:
-        r = self.client.post("/chat/completions", json={
+    def _call(self, model: str, messages: list[dict], timeout: Optional[float] = None) -> str:
+        r = self.client.post("/chat/completions", timeout=timeout or self._httpx.USE_CLIENT_DEFAULT, json={
             "model": model, "messages": messages, "reasoning_effort": "low", "temperature": 0,
             "response_format": {"type": "json_object"}})
         if r.status_code != 200:
@@ -427,7 +427,7 @@ class GeminiInterpreter:
         except (KeyError, IndexError, TypeError):
             raise InterpreterError(f"{model}: unexpected response shape")
 
-    def interpret(self, cleaned_reply: str, ctx: InterpretContext) -> Interpretation:
+    def interpret(self, cleaned_reply: str, ctx: InterpretContext, deadline: Optional[float] = None) -> Interpretation:
         """At most 3 calls: primary (+1 repair if its JSON was invalid), then the fallback model once.
         Rate limits and timeouts move on immediately, so a slow provider costs seconds, not minutes."""
         import json as _json
@@ -437,8 +437,14 @@ class GeminiInterpreter:
         plan = [(self.model, True)] + ([(self.fallback_model, False)] if self.fallback_model else [])
         for model, may_repair in plan:
             for attempt in range(2 if may_repair else 1):
+                left = None
+                if deadline is not None:
+                    import time as _time
+                    left = deadline - _time.monotonic()
+                    if left < 1.0:
+                        raise InterpreterError("time budget used up")
                 try:
-                    text = self._call(model, messages)
+                    text = self._call(model, messages, timeout=left)
                 except InterpreterError as exc:
                     errors.append(str(exc))
                     break
@@ -467,11 +473,21 @@ class SafeInterpreter:
         self.backup = backup or RuleInterpreter()
         self.name = f"{primary.name}+{self.backup.name}"
         self.last_source = None
+        self.deadline: Optional[float] = None    # time.monotonic() after which only the rule reader is used
 
     def interpret(self, cleaned_reply: str, ctx: InterpretContext) -> Interpretation:
         rules = verify_quotes(self.backup.interpret(cleaned_reply, ctx), cleaned_reply)
+        import time as _time
+        if self.deadline is not None and _time.monotonic() >= self.deadline:
+            self.last_source = "rules"
+            rules.notes = ((rules.notes or "") + " | AI time budget for this request used up; rule reader used").strip(" |")
+            return rules
         try:
-            ai = verify_quotes(self.primary.interpret(cleaned_reply, ctx), cleaned_reply)
+            if self.deadline is not None and isinstance(self.primary, GeminiInterpreter):
+                raw = self.primary.interpret(cleaned_reply, ctx, deadline=self.deadline)
+            else:
+                raw = self.primary.interpret(cleaned_reply, ctx)
+            ai = verify_quotes(raw, cleaned_reply)
         except InterpreterError as exc:
             self.last_source = "rules"
             rules.notes = ((rules.notes or "") + f" | AI unavailable ({str(exc)[:120]}); rule reader used").strip(" |")
@@ -506,7 +522,7 @@ class PrefetchingInterpreter:
     the batch concurrently; the sequential pass then finds each reading ready in the cache.
     """
 
-    def __init__(self, inner, workers: int = 8):
+    def __init__(self, inner, workers: int = 16):
         self.inner = inner
         self.workers = workers
         self.name = getattr(inner, "name", "?")
