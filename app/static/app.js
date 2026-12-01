@@ -69,7 +69,9 @@ function setNav(name) { document.querySelectorAll("[data-nav]").forEach(a => a.c
 function stopAuto() { if (ui.auto) { clearInterval(ui.auto); ui.auto = null; } }
 
 // ------------------------------------------------------------------ router
+let routeId = 0;                         // a page that finishes loading late must not draw over a newer page
 function route() {
+  routeId++;
   stopAuto(); closeDrawer();
   window.scrollTo(0, 0);                 // every page opens at the top
   document.getElementById("toast").classList.remove("show");
@@ -86,8 +88,11 @@ window.addEventListener("hashchange", route);
 const LEAF_ART = `<svg class="hero-art" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="92" fill="currentColor" opacity=".07"/><path d="M100 178c-6-40 6-80 46-120 9-9 21-16 30-19 3 35-8 72-33 97-13 14-28 22-43 26Z" fill="currentColor" opacity=".85"/><path d="M98 178c-33-8-61-37-68-77-2-14-2-28 0-42 28 10 51 29 63 55 9 18 11 40 5 64Z" fill="currentColor" opacity=".45"/><path d="M99 178c2-32 16-65 44-96" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" opacity=".8"/></svg>`;
 
 async function renderHome() {
+  const mine = routeId;
+  $app.innerHTML = `<div class="card empty"><span class="spinner"></span> Loading campaigns…</div>`;
   let list = [];
   try { list = await listCampaigns(); } catch (e) { toast(e.message); }
+  if (mine !== routeId) return;
   const cards = list.map(c => {
     const g = c.groups || {}; const t = g.total || 1;
     const seg = (n, cls) => n ? `<span class="${cls}" style="width:${(n / t) * 100}%"></span>` : "";
@@ -214,8 +219,10 @@ async function checkFile(f, uploader) {
 let current = null;   // { id, snapshot, view }
 
 async function renderCampaign(id) {
+  const mine = routeId;
   $app.innerHTML = `<div class="card empty"><span class="spinner"></span> Loading campaign…</div>`;
   const c = await loadCampaign(id);
+  if (mine !== routeId) return;
   if (!c) { $app.innerHTML = `<div class="card empty"><h2>Campaign not found</h2><p>${STORAGE === "database" ? "It may have been deleted." : "Campaigns are kept in the browser where they were created."}</p><a class="btn btn-primary" href="#/new">Start a new campaign</a></div>`; return; }
   current = { id, ...c };
   draw();
@@ -224,8 +231,10 @@ async function renderCampaign(id) {
 async function act(path, data, okMsg, replaces) {
   if (ui.busy) return;
   ui.busy = true; document.body.classList.add("busy");
+  const mine = routeId;
   try {
     const r = await post(path, { ...(STORAGE === "database" ? { id: current.id } : { snapshot: current.snapshot }), ...data });
+    if (mine !== routeId) { saveCampaign(r.id || current.id, r.snapshot, r.view); return; }   // user moved on: save, don't redraw
     if (replaces && r.id && r.id !== current.id) {
       if (STORAGE !== "database") deleteCampaign(current.id);
       current = { id: r.id, snapshot: r.snapshot, view: r.view };
