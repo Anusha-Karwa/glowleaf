@@ -8,3 +8,5 @@ __pycache__/
 evals/reports/*.md
 demo_output/
 docs/lectures/
+docs/
+data/Glowleaf_Input_Template.xlsx

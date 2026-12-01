@@ -46,7 +46,7 @@ python -m scripts.demo
 uvicorn app.api:app --reload
 ```
 
-Then open http://127.0.0.1:8000, upload `data/Glowleaf_Input_Template.xlsx` (or
+Then open http://127.0.0.1:8000, upload `data/sample_roster.xlsx` (or
 `data/demo_roster_20.xlsx`, written by the demo), check the pre-flight preview, and click
 **Start outreach**. With the default `TIME_SCALE=60`, the 2-hour window takes about 2 minutes.
 In sandbox mode, replies are sent with `POST /sandbox/inbound` or by the simulator.
@@ -69,7 +69,7 @@ script at, and it works on Vercel.
 
 ```bash
 curl -s -X POST https://<your-app>.vercel.app/api/process \
-  -F file=@data/Glowleaf_Input_Template.xlsx \
+  -F file=@data/sample_roster.xlsx \
   -F 'replies={"INV-001": ["I would do it for 12k"]}'
 ```
 

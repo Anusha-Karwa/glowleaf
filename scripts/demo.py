@@ -43,8 +43,8 @@ def main():
                sleep=lambda _: None)
     print(f"Interpreter: {e.interpreter.name}   (set ANTHROPIC_API_KEY in .env to use Claude)")
 
-    bar("1. The provided template (Glowleaf_Input_Template.xlsx)")
-    out = e.upload((ROOT / "data/Glowleaf_Input_Template.xlsx").read_bytes(), "Glowleaf_Input_Template.xlsx",
+    bar("1. The sample roster (data/sample_roster.xlsx)")
+    out = e.upload((ROOT / "data/sample_roster.xlsx").read_bytes(), "sample_roster.xlsx",
                    "manager@example.com", confirm=True)
     riya = e.provider.mailbox("riya.kapoor@example.com")[0]
     print(f"→ creator  {riya['subject']}\n{riya['body']}\n")
@@ -59,7 +59,7 @@ def main():
     bar("2. A broken roster (an invitation for a creator who isn't on the list)")
     import io
     from openpyxl import load_workbook
-    wb = load_workbook(ROOT / "data/Glowleaf_Input_Template.xlsx")
+    wb = load_workbook(ROOT / "data/sample_roster.xlsx")
     wb["Invitations"]["B2"] = "C999"
     wb["Creators"]["C2"] = None
     buf = io.BytesIO()

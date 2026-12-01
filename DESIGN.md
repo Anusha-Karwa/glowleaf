@@ -3,8 +3,8 @@
 > Status: **implemented.** The core system (spec Phases 1–6) is built and tested; see `PROGRESS.md`.
 > Sections 13, 15 and 16 (production hardening, fine-tuning, rent-or-own) record course material and are
 > out of scope for this build at the reviewer's request.
-> Source of truth: the problem statement in `docs/brief/MESA_T2_Mid-term_Build_GlowleafSkincare.pdf`.
-> Build spec: `docs/brief/Glowleaf_Claude_Code_Prompt.md`. Ambiguity calls: `DECISIONS.md`.
+> Source of truth: the course problem statement "Locking Creator Collaborations at Glowleaf" (not included in
+> this repository). Ambiguity calls: `DECISIONS.md`.
 
 ---
 

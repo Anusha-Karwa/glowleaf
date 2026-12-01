@@ -14,7 +14,7 @@ MGR = "manager@example.com"
 
 
 def start_template(engine):
-    out = engine.upload(TEMPLATE.read_bytes(), "Glowleaf_Input_Template.xlsx", MGR, confirm=True)
+    out = engine.upload(TEMPLATE.read_bytes(), "sample_roster.xlsx", MGR, confirm=True)
     assert out["status"] == "RUNNING"
     return out["run_id"]
 

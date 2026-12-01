@@ -16,7 +16,7 @@ from app.email_provider import SandboxEmailProvider  # noqa: E402
 from app.engine import Engine  # noqa: E402
 from app.interpreter import RuleInterpreter  # noqa: E402
 
-TEMPLATE = ROOT / "data" / "Glowleaf_Input_Template.xlsx"
+TEMPLATE = ROOT / "data" / "sample_roster.xlsx"
 
 
 def make_engine(interpreter=None, db_path=":memory:", **overrides):

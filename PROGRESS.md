@@ -4,9 +4,9 @@
 
 **Built:** `DESIGN.md` (outcome, five decisions, Nine Checks, pipeline-vs-agent, architecture,
 state schema, edges and timers, decision table, evidence map, tool retry table, guard, kill criteria),
-`DECISIONS.md` (D1–D11 adopted; D12–D28 new). Inputs copied to `data/` and `docs/brief/`.
+`DECISIONS.md` (D1–D11 adopted; D12–D28 new). Course materials kept out of the repository.
 
-**Inspected input:** `data/Glowleaf_Input_Template.xlsx` has sheets `Creators` (C001 Riya Kapoor, S=10000,
+**Inspected input:** the course's input template has sheets `Creators` (C001 Riya Kapoor, S=10000,
 M=14000) and `Invitations` (INV-001, Glow Serum Launch, "1 Reel and 2 Stories", 2026-12-15,
 manager@example.com). Columns match the spec exactly. `post_deadline` is stored as a string, so the parser
 must accept both strings and Excel dates.
@@ -21,7 +21,7 @@ Real email-provider choice affects threading and idempotency (Q9).
 
 ## Phase 0 revision: lecture decks batch 1 (L1, L4, L6, L7, L8)
 
-**Added to `docs/lectures/`** (PDF + extracted text). `DESIGN.md` now uses each lecture's own frameworks:
+**Read the lecture decks** (kept out of the repository). `DESIGN.md` now uses each lecture's own frameworks:
 - L1: the "evaluate success without looking at the AI" test; the Air Canada reason why the model writes no email.
 - L4: Nine Checks rules (kill switch / sizing / boundary). Checks 07 and 08 are now honestly **PARTIAL**, with "the cut" stated. The evidence map uses L4's full seven columns plus the worst case.
 - L6: three complexity signals scored (all hit → LangGraph). Five decisions in order. The retry table now names its cell in the two-question grid; suppression and inbox failures fail closed.
