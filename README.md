@@ -186,8 +186,8 @@ the rule reader and browser storage.
 
 ## Tests and evals
 
-- `python -m pytest -q`: about 200 tests. They cover roster validation, every decision rule and boundary, property-based random conversations, the guard, the engine, the dashboard API and storage.
-- `python -m evals.run`: 194 conversation cases (fee boundaries, counter-offers, clarifications, timers, adversarial replies), each checked against the kill criteria K1–K10.
+- `python -m pytest -q`: 235 tests. They cover roster validation, every decision rule and boundary, property-based random conversations, the guard, the engine, the dashboard API and storage.
+- `python -m evals.run`: 1,019 cases, all passing. They cover fee boundaries across 10 fee bands and 7 ways of writing a fee, counter-offers, clarifications, off-brief requests, opt-outs, declines, accepts, pressure and prompt-injection replies, brief questions, out-of-office replies, a timing grid, replies from strangers, and 60 good and bad roster files. Every case is also checked against the kill criteria K1–K10.
 - `python -m evals.interpreter_eval --reader rules safe`: scores a reply reader on 128 labelled replies in English and Hinglish, including whether the system would make the same decision.
 - `python -m evals.brief_check`: every requirement in the problem statement, checked against the live site (18/18).
 - `python -m scripts.demo`: the whole story in the terminal.
