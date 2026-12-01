@@ -156,3 +156,22 @@ def test_parse_message_uses_the_date_header_but_never_the_future():
     future = raw.replace(b"14:50:00", b"18:00:00")
     assert parse_message(future, now).received_at == now
     assert parse_message(raw.replace(b"Date: Tue, 01 Dec 2026 14:50:00 +0000\r\n", b"Date: garbage\r\n"), now).received_at == now
+
+
+def test_scheduler_checks_are_recorded(monkeypatch):
+    import pytest
+    from tests.test_store import URL
+    psycopg = pytest.importorskip("psycopg")
+    try:
+        psycopg.connect(URL, connect_timeout=2).close()
+    except Exception:
+        pytest.skip("no local Postgres")
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    from app.store import PostgresStore
+    st = PostgresStore(URL)
+    c = TestClient(create_app(store=st, mailbox=FakeMailbox()))
+    r = c.get("/api/sync", headers={"User-Agent": "cron-job.org (1.2; +https://cron-job.org/en/faq/)"})
+    assert r.json()["sync"]["inbox"] == "ok"
+    h = c.get("/api/sync/history").json()
+    assert h["last_automatic"]["source"] == "cron-job.org"

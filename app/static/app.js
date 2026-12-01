@@ -85,7 +85,7 @@ async function syncNow(manual) {
     const r = await post("/api/campaign/sync", { id: current.id });
     if (mine !== routeId) return;
     const before = JSON.stringify(current.view.groups) + current.view.inbox.length + current.view.activity.length;
-    current.view = r.view; ui.lastSync = new Date();
+    current.view = r.view; ui.lastSync = new Date(); ui.lastAuto = r.last_automatic || ui.lastAuto;
     const after = JSON.stringify(r.view.groups) + r.view.inbox.length + r.view.activity.length;
     if (r.sync && r.sync.inbox && r.sync.inbox !== "ok" && r.sync.inbox !== "sandbox") toast(r.sync.inbox);
     else if (manual) toast(r.sync && r.sync.new_replies ? `${r.sync.new_replies} new repl${r.sync.new_replies === 1 ? "y" : "ies"} processed.` : "Inbox checked: no new replies.");
@@ -481,7 +481,7 @@ function drawDashboard(v) {
   ${parts(v.title).length > 1 ? `<div class="chips camp-chips">${parts(v.title).map(t => `<span class="chip static">${esc(t)}</span>`).join("")}</div>` : ""}
   <p class="muted">${esc(v.filename)} · launched ${esc(fmtDate(v.started_at))} · reports to ${esc(v.managers.join(", "))}</p>
   ${EMAIL === "live" ? `<div class="callout info section auto-banner live-banner">${["RUNNING", "PAUSED"].includes(v.status) ? `<span class="spinner"></span>` : ""}
-      <span><b>Live email.</b> Invitations went to the real addresses in your file${SENDER ? ` from <b>${esc(SENDER)}</b>` : ""}. Creators negotiate by replying to that email; ${["RUNNING", "PAUSED"].includes(v.status) ? `replies are checked every 15 seconds (last check <span id="lastsync">${ui.lastSync ? ui.lastSync.toLocaleTimeString() : "just now"}</span>).` : "this campaign is finished."}</span>
+      <span><b>Live email.</b> Invitations went to the real addresses in your file${SENDER ? ` from <b>${esc(SENDER)}</b>` : ""}. Creators negotiate by replying to that email; ${["RUNNING", "PAUSED"].includes(v.status) ? `replies are checked every 15 seconds while this page is open (last check <span id="lastsync">${ui.lastSync ? ui.lastSync.toLocaleTimeString() : "just now"}</span>)${ui.lastAuto ? `, and automatically when it's closed (last automatic check ${esc(new Date(ui.lastAuto.at).toLocaleTimeString())} by ${esc(ui.lastAuto.source)})` : ""}.` : "this campaign is finished."}</span>
       ${["RUNNING", "PAUSED"].includes(v.status) ? `<button class="btn btn-primary btn-sm" id="checknow">Check for replies now</button>` : ""}</div>` : ""}
   ${v.auto_creators ? `<div class="callout info section auto-banner">${v.status === "RUNNING"
       ? `<span class="spinner"></span> <span><b>Creators are replying automatically</b> from the demand column in your file. Glowleaf reads each reply and negotiates by the rules; watch the runway and charts update. ${ui.autoRun ? "" : `<button class="btn btn-primary btn-sm" id="resume">Continue automatic run</button>`}</span>`

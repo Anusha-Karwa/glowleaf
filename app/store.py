@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS do_not_contact (
     campaign_id TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS sync_runs (
+    id          BIGSERIAL PRIMARY KEY,
+    at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    source      TEXT NOT NULL,
+    inbox       TEXT,
+    new_replies INTEGER NOT NULL DEFAULT 0,
+    campaigns   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS sync_runs_at ON sync_runs (at DESC);
 CREATE TABLE IF NOT EXISTS campaign_emails (
     campaign_id   TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
     n             INTEGER NOT NULL,
@@ -214,6 +223,21 @@ class PostgresStore:
         with self._conn() as c, c.cursor() as cur:
             cur.executemany("INSERT INTO do_not_contact (email, reason, campaign_id) VALUES (%s,%s,%s) "
                             "ON CONFLICT (email) DO NOTHING", [(e.lower(), r, cid) for e, r in rows])
+
+    def log_sync(self, source: str, result: dict) -> None:
+        """Record one inbox check, so the dashboard can show that the scheduler is running."""
+        self.ensure_schema()
+        with self._conn() as c:
+            c.execute("INSERT INTO sync_runs (source, inbox, new_replies, campaigns) VALUES (%s,%s,%s,%s)",
+                      (source, str(result.get("inbox"))[:300], int(result.get("new_replies") or 0), int(result.get("campaigns") or 0)))
+            c.execute("DELETE FROM sync_runs WHERE at < now() - interval '3 days'")
+
+    def recent_syncs(self, limit: int = 20) -> list[dict]:
+        self.ensure_schema()
+        with self._conn() as c:
+            rows = c.execute("SELECT at, source, inbox, new_replies, campaigns FROM sync_runs ORDER BY at DESC LIMIT %s",
+                             (limit,)).fetchall()
+        return [{"at": r[0].isoformat(), "source": r[1], "inbox": r[2], "new_replies": r[3], "campaigns": r[4]} for r in rows]
 
     def delete(self, cid: str) -> bool:
         self.ensure_schema()

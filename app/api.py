@@ -256,14 +256,24 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
     def config():
         return _config()
 
-    def _sync(cid: Optional[str] = None) -> dict:
+    def _sync(cid: Optional[str] = None, source: str = "dashboard") -> dict:
         from .live import sync_all
         result = sync_all(store, eng.s, smtp) if live else {"inbox": "sandbox"}
+        if live and store is not None:
+            try:
+                store.log_sync(source, result)
+            except Exception:
+                log.exception("could not record the sync")
         if cid and store is not None:
             got = store.get(cid)
             if got is None:
                 raise HTTPException(404, "Campaign not found.")
-            return {"ok": True, "id": cid, "storage": "database", "sync": result, "view": got[2]}
+            auto = None
+            try:
+                auto = next((r for r in store.recent_syncs(10) if r["source"] not in ("dashboard", "browser")), None)
+            except Exception:
+                pass
+            return {"ok": True, "id": cid, "storage": "database", "sync": result, "view": got[2], "last_automatic": auto}
         return {"ok": True, "sync": result}
 
     @app.post("/api/campaign/sync")
@@ -273,9 +283,21 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
         return _sync(str(body.get("id") or "") or None)
 
     @app.get("/api/sync")
-    def sync_get():
+    def sync_get(request: Request):
         """For a scheduler (e.g. a free cron service every minute): keeps live campaigns moving."""
-        return _sync()
+        ua = (request.headers.get("user-agent") or "").lower()
+        source = ("cron-job.org" if "cron-job" in ua else "github-actions" if "curl" in ua else
+                  "browser" if "mozilla" in ua else "scheduler")
+        return _sync(source=source)
+
+    @app.get("/api/sync/history")
+    def sync_history():
+        """The last inbox checks: when, who triggered them, and what they found."""
+        if store is None:
+            return {"ok": True, "runs": []}
+        runs = store.recent_syncs(30)
+        auto = [r for r in runs if r["source"] not in ("dashboard", "browser")]
+        return {"ok": True, "last_automatic": auto[0] if auto else None, "runs": runs}
 
     @app.get("/api/campaigns")
     def campaigns_list():
