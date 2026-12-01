@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS campaign_invitations (
     PRIMARY KEY (campaign_id, invite_id),
     CHECK (final_fee IS NULL OR final_fee <= max_fee)
 );
+CREATE TABLE IF NOT EXISTS do_not_contact (
+    email       TEXT PRIMARY KEY,
+    reason      TEXT NOT NULL,
+    campaign_id TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS campaign_emails (
     campaign_id   TEXT NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
     n             INTEGER NOT NULL,
@@ -151,6 +157,20 @@ class PostgresStore:
                     [(cid, i, e["at"], e["to"], e["kind"], e["template"], e.get("invite_id"), e["subject"], e["body"],
                       e["status"]) for i, e in enumerate(view.get("all_emails", []))])
         return new_version
+
+    def do_not_contact(self) -> list[tuple[str, str]]:
+        """Every address that asked not to be emailed, across all campaigns."""
+        self.ensure_schema()
+        with self._conn() as c:
+            return [(r[0], r[1]) for r in c.execute("SELECT email, reason FROM do_not_contact").fetchall()]
+
+    def add_do_not_contact(self, rows: list[tuple[str, str]], cid: str) -> None:
+        if not rows:
+            return
+        self.ensure_schema()
+        with self._conn() as c, c.cursor() as cur:
+            cur.executemany("INSERT INTO do_not_contact (email, reason, campaign_id) VALUES (%s,%s,%s) "
+                            "ON CONFLICT (email) DO NOTHING", [(e.lower(), r, cid) for e, r in rows])
 
     def delete(self, cid: str) -> bool:
         self.ensure_schema()

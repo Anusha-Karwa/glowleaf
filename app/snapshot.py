@@ -16,7 +16,7 @@ import zlib
 from datetime import datetime
 from typing import Optional
 
-from .clock import ManualClock
+from .clock import ManualClock, utcnow
 from .config import Settings
 from .db import DB
 from .email_provider import SandboxEmailProvider
@@ -42,7 +42,7 @@ def new_engine(settings: Optional[Settings] = None, data: Optional[bytes] = None
     if data is not None:
         db.conn.executescript(__import__("app.db", fromlist=["SCHEMA"]).SCHEMA)   # forward-compatible schema
     row = db.one("SELECT value FROM meta WHERE key='clock'")
-    clock = ManualClock(datetime.fromisoformat(row["value"])) if row else ManualClock()
+    clock = ManualClock(datetime.fromisoformat(row["value"])) if row else ManualClock(utcnow())
     return Engine(s, db, SandboxEmailProvider(db, s.EMAIL_FROM_ADDRESS), make_interpreter(s), clock,
                   sleep=lambda _: None)
 

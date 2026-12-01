@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from .clock import ManualClock
+from .clock import ManualClock, utcnow
 from .config import Settings
 from .db import DB
 from .email_provider import SandboxEmailProvider
@@ -31,7 +31,7 @@ def process(content: bytes, filename: str = "roster.xlsx", uploader_email: str =
                     "EMAIL_PROVIDER": "sandbox", "WORKER_ENABLED": False})
     db = DB(":memory:")
     prov = SandboxEmailProvider(db, s.EMAIL_FROM_ADDRESS)
-    eng = Engine(s, db, prov, make_interpreter(s), ManualClock(), sleep=lambda _: None)
+    eng = Engine(s, db, prov, make_interpreter(s), ManualClock(utcnow()), sleep=lambda _: None)
     replies = {k.strip().upper(): [r for r in (v if isinstance(v, list) else [v]) if str(r).strip()]
                for k, v in (replies or {}).items()}
 

@@ -1,72 +1,56 @@
 # Runbook
 
-For whoever runs Glowleaf outreach on a Monday morning. Commands assume the repository root
-with the virtualenv active.
+For whoever looks after Glowleaf Creator Studio.
 
-## Start the service
+## Where it runs
 
-```bash
-uvicorn app.api:app --host 0.0.0.0 --port 8000
-```
+- **App:** Vercel project `glowleaf`, deployed automatically from the `main` branch on GitHub.
+  Live at https://glowleaf-zeta.vercel.app.
+- **Database:** Neon Postgres, connected to the Vercel project (`DATABASE_URL`).
+- **Reply reader:** Gemini (`GEMINI_API_KEY` in Vercel), with the rule reader as a safety net.
 
-The worker (inbox polling, timers, outbox retries, summaries) runs inside the same process
-every `POLL_SECONDS`. It needs a long-running host. Serverless functions alone cannot hold the
-2-hour timers.
+## Check it's healthy
 
-## Stop all creator emails immediately
+Open `https://glowleaf-zeta.vercel.app/api/health` and check two fields:
+- `interpreter` should start with `gemini:` (if it says `rules-v1`, the Gemini key is missing);
+- `storage` should say `database`.
 
-Set `PAUSE_ALL_SENDS=true` in `.env` and restart. Creator emails stay **queued** in the outbox and
-are not lost. Manager emails (escalations, summary) still go out. Set it back to `false` and
-restart to release them.
+## Change a setting or rotate a key
 
-## A run says PAUSED
+Vercel → project `glowleaf` → Settings → Environment Variables. Edit the value, then redeploy
+(Deployments → latest → Redeploy). The new value only applies to deployments made after the
+change.
 
-The reply inbox could not be read: credentials revoked, mailbox gone, or 3 failed polls in a
-row. The manager has already had a `Creator outreach paused` email. While paused, no creator
-email goes out, because we might miss an opt-out. Fix the mailbox credentials. The next
-successful poll resumes the run automatically. If it is still paused at the 110-minute deadline,
-open invitations are escalated with reason `system_abort` and the summary still goes out.
+## Gemini is down or rate-limited
+
+Nothing to do. Each reply falls back to the rule reader within seconds, and the campaign carries
+on. The reading used is recorded in each decision's notes. If it persists, check the key's quota
+in Google AI Studio.
+
+## The database is down
+
+The dashboard shows "Can't reach the campaign database" and the app keeps running. Check the
+Neon project's status. `/api/process` doesn't use the database, so automated tests are
+unaffected.
 
 ## Find out why an invitation got its status
 
-Open `/runs/<run_id>`. Each invitation shows its status and reason. The timeline shows every
-decision with the rule that fired (for example `reply:7:counter_at_max`), the interpreted reply
-and its quotes, and every email. The same data is at `GET /api/runs/<run_id>`. The
-`interpretations` table keeps every reading with the interpreter name and prompt version.
-
-## Re-send a summary
-
-Summaries are sent exactly once per (run, manager). The key is stored before sending. To send
-one again on purpose (for example, the manager deleted it), copy it from the dashboard. Do not
-delete rows from `summaries` or `outbox` on a live run. That is what would cause duplicates.
-
-## A creator emailed from a new address
-
-The system did not act on it (sender mismatch) and escalated the invitation. If the new address
-is genuine, the manager replies by hand. Update the roster before the next campaign.
+Open the campaign in the dashboard and click the creator. The conversation shows every email,
+every reply, and each decision in plain English with how the reply was read. In Neon, the
+`campaign_invitations` and `campaign_emails` tables hold the same data.
 
 ## Someone asked not to be emailed
 
-They are on the `suppression` table forever, across campaigns. To check:
-`SELECT * FROM suppression WHERE email='...'`. Only remove a row if the creator themselves asks
-to be contacted again, in writing.
+Their address goes on the shared `do_not_contact` table in Neon, and nothing more is ever sent to
+them, in any campaign. A later roster that includes them shows a warning, and they're marked
+declined without being emailed. Only remove a row if the creator asks, in writing, to be
+contacted again.
 
-## Restart after a crash
+## Remove a campaign
 
-Just restart. Every state change is committed together with its outbox rows before any email is
-sent. Queued emails are sent on the next tick under their idempotency keys, so nothing is sent
-twice and nothing is lost. Tested in `tests/test_engine.py::test_crash_after_send_before_state_write_does_not_duplicate`.
+Delete it from the dashboard. Rejected files have a "Remove from list" button. Or send
+`DELETE /api/campaigns/{id}`. The database removes its invitations and emails with it.
 
-## Back up and restore
+## Roll back a bad deploy
 
-The database is the single SQLite file at `DATABASE_PATH`.
-
-```bash
-sqlite3 glowleaf.db ".backup 'backup-$(date +%F).db'"
-```
-
-To test a restore, start a server on the copy and open a run's dashboard:
-
-```bash
-DATABASE_PATH=backup-2026-12-01.db WORKER_ENABLED=false uvicorn app.api:app --port 8001
-```
+Vercel → Deployments → pick the last good one → Promote to Production.

@@ -210,7 +210,8 @@ Fields:
 - intent: accept = an unconditional yes to doing the collaboration (at our current offer or at a fee they name); counter = they name a single fee different from our current offer, or say they need more money with a number; decline = no, not this time, can't do it; question = they ask something and give no yes/no/fee; unclear = maybe, depends, a fee range, a non-INR amount, contradictory text, a conditional yes, or anything you cannot read with confidence; auto_reply = an out-of-office or automated message.
 - opt_out: true only if they ask not to be emailed or contacted again. Put their exact words in opt_out_quote.
 - asked_fee_inr: the single fee in rupees they ask for (12k = 12000, 1.2 lakh = 120000), else null. Follower counts, views, and fees other brands paid them are NOT their ask. fee_is_range true for "10-15k". fee_currency INR, USD or OTHER. fee_quote: their exact words.
-- accepts_current_offer: true only if they clearly say yes to the amount currently on the table. accept_quote: their exact words.
+- accepts_current_offer: true only if they clearly say yes to the amount currently on the table. accept_quote: their exact words. If they agree to the amount currently offered and repeat it (e.g. "Ok 14k works" when ₹14000 is offered), use intent=accept, accepts_current_offer=true and asked_fee_inr=that amount.
+- A yes that comes with a request the brief doesn't cover ("yes, but I need exclusivity") is intent=accept with that request listed in off_brief_requests. An emoji alone is unclear.
 - off_brief_requests: anything they ask for that the brief does not cover. Types: exclusivity; content_usage_rights (ads, whitelisting, boosting, reuse of their content); deliverable_change; deadline_change; payment_terms (advance, GST, invoicing, timelines); other (any other non-fee term). Quote their exact words for each.
 - question_topic: deadline, deliverables, campaign, product, fee, other, or none.
 - confidence: high, medium or low. Use low when you are unsure.
@@ -404,11 +405,11 @@ class GeminiInterpreter:
     BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 
     def __init__(self, api_key: str, model: str = "gemini-3.8-flash", fallback_model: Optional[str] = "gemini-flash-latest",
-                 timeout: float = 25.0, base_url: Optional[str] = None):
+                 timeout: float = 15.0, base_url: Optional[str] = None):
         import httpx
 
         self._httpx = httpx
-        self.client = httpx.Client(base_url=base_url or self.BASE, timeout=timeout,
+        self.client = httpx.Client(base_url=base_url or self.BASE, timeout=httpx.Timeout(timeout, connect=5.0),
                                    headers={"Authorization": f"Bearer {api_key}"})
         self.model = model
         self.fallback_model = fallback_model
@@ -427,22 +428,26 @@ class GeminiInterpreter:
             raise InterpreterError(f"{model}: unexpected response shape")
 
     def interpret(self, cleaned_reply: str, ctx: InterpretContext) -> Interpretation:
+        """At most 3 calls: primary (+1 repair if its JSON was invalid), then the fallback model once.
+        Rate limits and timeouts move on immediately, so a slow provider costs seconds, not minutes."""
+        import json as _json
         messages = [{"role": "system", "content": SYSTEM_PROMPT + "\n\n" + JSON_FORMAT},
                     {"role": "user", "content": build_user_message(cleaned_reply, ctx)}]
         errors = []
-        for model in [self.model] + ([self.fallback_model] if self.fallback_model else []):
-            for attempt in range(2):          # one repair retry per model
+        plan = [(self.model, True)] + ([(self.fallback_model, False)] if self.fallback_model else [])
+        for model, may_repair in plan:
+            for attempt in range(2 if may_repair else 1):
                 try:
                     text = self._call(model, messages)
-                    import json as _json
-                    return _coerce(_json.loads(text.strip().removeprefix("```json").removesuffix("```").strip()))
                 except InterpreterError as exc:
                     errors.append(str(exc))
-                    if "HTTP 4" in str(exc) and "HTTP 429" not in str(exc):
-                        break                 # bad request / not found: try the next model
+                    break
                 except self._httpx.HTTPError as exc:
                     errors.append(f"{model}: {type(exc).__name__}")
-                except Exception as exc:      # invalid JSON or schema
+                    break
+                try:
+                    return _coerce(_json.loads(text.strip().removeprefix("```json").removesuffix("```").strip()))
+                except Exception as exc:
                     errors.append(f"{model}: invalid output ({type(exc).__name__})")
         raise InterpreterError("; ".join(errors) or "Gemini failed")
 
@@ -473,6 +478,13 @@ class SafeInterpreter:
             return rules
         self.last_source = "ai"
         out = ai.model_copy(deep=True)
+        # an emoji or punctuation alone is never "clearly said yes to a specific fee"
+        if out.intent in ("accept", "counter") and not re.search(r"[A-Za-z0-9\u0900-\u097F]", cleaned_reply):
+            out.intent, out.accepts_current_offer = "unclear", False
+            out.notes = ((out.notes or "") + " | no words in the reply; treated as unclear").strip(" |")
+        # out-of-office wording the rule reader recognises wins over an AI "unclear"
+        if rules.intent == "auto_reply" and out.intent in ("unclear", "question"):
+            out.intent = "auto_reply"
         if rules.opt_out and not out.opt_out:
             out.opt_out, out.opt_out_quote = True, rules.opt_out_quote
             out.notes = ((out.notes or "") + " | opt-out caught by the rule reader").strip(" |")

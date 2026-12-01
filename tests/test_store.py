@@ -111,3 +111,17 @@ def test_unknown_campaign_and_unreachable_database():
         r = c.get("/api/campaigns")
         assert r.status_code == 503 and "database" in r.json()["error"]
         assert c.get("/api/health").json()["ok"]            # the app itself keeps running
+
+
+def test_opt_out_carries_over_to_every_later_campaign(client):
+    c, store, url = client
+    cid = c.post("/api/campaign/check", files={"file": ("s.xlsx", TEMPLATE.read_bytes())}).json()["id"]
+    c.post("/api/campaign/start", json={"id": cid})
+    c.post("/api/campaign/reply", json={"id": cid, "invite_id": "INV-001", "text": "Please stop emailing me"})
+    assert store.do_not_contact()[0][0] == "riya.kapoor@example.com"
+    v = c.post("/api/campaign/check", files={"file": ("again.xlsx", TEMPLATE.read_bytes())}).json()
+    assert any("asked not to be emailed" in w["text"] for w in v["view"]["warnings"])
+    v = c.post("/api/campaign/start", json={"id": v["id"]}).json()["view"]
+    cr = v["creators"][0]
+    assert cr["status"] == "DECLINED" and cr["emails_sent"] == 0
+    assert not [e for e in v["all_emails"] if e["kind"] == "creator"]

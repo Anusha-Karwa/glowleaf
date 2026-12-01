@@ -201,6 +201,8 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
         view = campaign_view(engine, run_id)
         if store is not None:
             store.save(run_id, snapshot.state_bytes(engine), view, None if new else version)
+            # opt-outs from this campaign join the shared do-not-contact list (never emailed again, any campaign)
+            store.add_do_not_contact([(r["email"], r["reason"]) for r in engine.db.q("SELECT email, reason FROM suppression")], run_id)
             return {"ok": True, "id": run_id, "storage": "database", "view": view}
         return {"ok": True, "id": run_id, "storage": "browser", "snapshot": snapshot.dump(engine), "view": view}
 
@@ -263,6 +265,11 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
         """Step 1: check the roster. Nothing is sent to creators here."""
         content, name = await _read_upload(file)
         engine = snapshot.new_engine(eng.s)
+        if store is not None:
+            now = engine.clock.now().isoformat()
+            with engine.db.tx() as c:
+                for email, reason in store.do_not_contact():
+                    c.execute("INSERT OR IGNORE INTO suppression (email, reason, created_at) VALUES (?,?,?)", (email, reason, now))
         out = engine.upload(content, name, uploader_email)
         return _respond(engine, out["run_id"], new=True)
 
