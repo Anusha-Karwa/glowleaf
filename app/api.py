@@ -14,10 +14,12 @@ from contextlib import asynccontextmanager
 from typing import Optional
 
 import os
+import re
+from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel
 
@@ -27,7 +29,12 @@ from .db import DB
 from .email_provider import SandboxEmailProvider, make_provider
 from .engine import Engine
 from .interpreter import make_interpreter
+from . import snapshot
 from .oneshot import process as process_oneshot
+from .views import campaign_view
+
+STATIC = Path(__file__).resolve().parent / "static"
+DATA = Path(__file__).resolve().parents[1] / "data"
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 ON_VERCEL = bool(os.environ.get("VERCEL"))
@@ -110,7 +117,7 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
     @app.exception_handler(StarletteHTTPException)
     async def _http(request: Request, exc: StarletteHTTPException):
         if exc.status_code == 404 and not request.url.path.startswith(("/api", "/sandbox")):
-            return _page("Not found", "<h1>Page not found</h1><p><a href='/'>Go to the upload page</a></p>", status=404)
+            return HTMLResponse("<!doctype html><meta http-equiv='refresh' content='0;url=/'><a href='/'>Go to the dashboard</a>", status_code=404)
         return _err(exc.status_code, str(exc.detail))
 
     @app.exception_handler(Exception)
@@ -152,64 +159,114 @@ def create_app(engine: Optional[Engine] = None) -> FastAPI:
             raise HTTPException(400, '\'replies\' must be an object like {"INV-001": ["first reply", "second reply"]}.')
         return data
 
-    # ------------------------------------------------------------------ pages
+    # ------------------------------------------------------------------ the dashboard (single page app)
     @app.get("/", response_class=HTMLResponse)
     def home():
-        runs = eng.db.q("SELECT run_id, filename, status, uploaded_at FROM runs ORDER BY uploaded_at DESC LIMIT 20")
-        rows = "".join(f"<tr><td><a href='/runs/{r['run_id']}'>{r['run_id']}</a></td><td>{html.escape(r['filename'] or '')}</td>"
-                       f"<td><span class='st st-{r['status']}'>{r['status']}</span></td><td>{_t(r['uploaded_at'])}</td></tr>"
-                       for r in runs) or "<tr><td colspan=4>No uploads yet.</td></tr>"
-        body = f"""
-<h1>Glowleaf creator outreach</h1>
-<p class=muted>Upload the campaign roster. The file is checked first; nothing goes to creators until you confirm.</p>
-<form class=card action="/upload" method="post" enctype="multipart/form-data">
-  <label>Roster (.xlsx)<input type="file" name="file" accept=".xlsx" required></label>
-  <label>Your email (for problems with the file)<input type="email" name="uploader_email" required placeholder="manager@glowleaf.in"></label>
-  <button type="submit">Check roster</button>
-</form>
-<h2>Or: process instantly (compressed 2-hour run, simulated replies)</h2>
-<form class=card action="/process" method="post" enctype="multipart/form-data">
-  <label>Roster (.xlsx)<input type="file" name="file" accept=".xlsx" required></label>
-  <label>Creator replies, optional (JSON)<textarea name="replies" rows="4" placeholder='{{"INV-001": ["I would do it for 12k"]}}'></textarea></label>
-  <button type="submit">Process now</button>
-  <p class=muted>Runs the whole campaign in one go: invites, replies, reminders, timeouts, escalations and the summary.
-  Invitations without replies time out as NO_RESPONSE. Same as <code>POST /api/process</code>.</p>
-</form>
-<h2>Recent runs</h2>
-<table><tr><th>Run</th><th>File</th><th>Status</th><th>Uploaded</th></tr>{rows}</table>
-<p class=muted>Mode: {eng.s.MODE} · email: {eng.s.EMAIL_PROVIDER} · interpreter: {getattr(eng.interpreter, 'name', '?')} ·
-clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g}'}</p>"""
-        return _page("Glowleaf outreach", body)
+        return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
 
-    @app.post("/upload", response_class=HTMLResponse)
-    async def upload_form(file: Optional[UploadFile] = File(None), uploader_email: str = Form("")):
+    @app.get("/static/{name}")
+    def static_file(name: str):
+        f = STATIC / name
+        if not re.fullmatch(r"[\w.-]+", name) or not f.is_file():
+            raise HTTPException(404, "not found")
+        return FileResponse(f, media_type={"js": "application/javascript", "css": "text/css",
+                                           "svg": "image/svg+xml"}.get(name.rsplit(".", 1)[-1]))
+
+    @app.get("/samples/{name}")
+    def sample(name: str):
+        allowed = {"sample_roster.xlsx": "glowleaf_sample_roster.xlsx", "demo_roster_20.xlsx": "glowleaf_demo_roster_20.xlsx",
+                   "broken_roster.xlsx": "glowleaf_broken_roster.xlsx"}
+        if name not in allowed:
+            raise HTTPException(404, "not found")
+        return FileResponse(DATA / name, filename=allowed[name],
+                            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    # ------------------------------------------------------------------ campaign API used by the dashboard
+    # Each call carries the campaign snapshot and returns the updated snapshot + the full view.
+    def _respond(engine, run_id: str) -> dict:
+        return {"ok": True, "snapshot": snapshot.dump(engine), "view": campaign_view(engine, run_id)}
+
+    def _load(body: dict):
         try:
-            content, name = await _read_upload(file)
-        except HTTPException as exc:
-            return _page("Upload problem", f"<p class=err>{html.escape(str(exc.detail))}</p><p><a href='/'>Back</a></p>", status=exc.status_code)
-        out = eng.upload(content, name, uploader_email)
-        return RedirectResponse(f"/runs/{out['run_id']}", status_code=303)
+            engine = snapshot.load(str(body.get("snapshot") or ""), eng.s)
+        except snapshot.SnapshotError as exc:
+            raise HTTPException(400, str(exc))
+        run = engine.db.one("SELECT run_id FROM runs ORDER BY uploaded_at DESC LIMIT 1")
+        if run is None:
+            raise HTTPException(400, "This campaign has no roster. Please upload one again.")
+        return engine, run["run_id"]
 
-    @app.post("/process", response_class=HTMLResponse)
-    async def process_form(file: Optional[UploadFile] = File(None), replies: str = Form(""), uploader_email: str = Form("")):
+    async def _json(request: Request) -> dict:
         try:
-            content, name = await _read_upload(file)
-            res = process_oneshot(content, name, uploader_email, _parse_replies(replies), eng.s)
-        except HTTPException as exc:
-            return _page("Input problem", f"<p class=err>{html.escape(str(exc.detail))}</p><p><a href='/'>Back</a></p>", status=exc.status_code)
-        return _page("Result", _oneshot_html(res))
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, "Expected a JSON body.")
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Expected a JSON object.")
+        return body
 
-    @app.post("/runs/{run_id}/start")
-    def start_form(run_id: str):
-        eng.start(run_id)
-        return RedirectResponse(f"/runs/{run_id}", status_code=303)
+    @app.post("/api/campaign/check")
+    async def campaign_check(file: Optional[UploadFile] = File(None), uploader_email: str = Form("")):
+        """Step 1: check the roster. Nothing is sent to creators here."""
+        content, name = await _read_upload(file)
+        engine = snapshot.new_engine(eng.s)
+        out = engine.upload(content, name, uploader_email)
+        return _respond(engine, out["run_id"])
 
-    @app.get("/runs/{run_id}", response_class=HTMLResponse)
-    def run_page(run_id: str):
-        v = eng.run_view(run_id)
-        if v is None:
-            raise HTTPException(404)
-        return _page(f"Run {run_id}", _run_html(eng, v), refresh=v["run"]["status"] in ("RUNNING", "PAUSED"))
+    @app.post("/api/campaign/start")
+    async def campaign_start(request: Request):
+        engine, run_id = _load(await _json(request))
+        if engine.db.run(run_id)["status"] != "PREFLIGHT":
+            raise HTTPException(400, "This campaign has already started or was rejected.")
+        engine.start(run_id)
+        return _respond(engine, run_id)
+
+    @app.post("/api/campaign/reply")
+    async def campaign_reply(request: Request):
+        """Sandbox: play a creator replying to the latest email they received."""
+        body = await _json(request)
+        engine, run_id = _load(body)
+        inv = str(body.get("invite_id") or "")
+        text = str(body.get("text") or "").strip()
+        if not text:
+            raise HTTPException(400, "Write a reply first.")
+        if len(text) > 5000:
+            raise HTTPException(400, "That reply is too long (5,000 characters max).")
+        st = engine.db.load_state(run_id, inv)
+        if st is None:
+            raise HTTPException(400, f"Unknown invitation {inv}.")
+        if engine.db.run(run_id)["status"] not in ("RUNNING", "PAUSED", "COMPLETE"):
+            raise HTTPException(400, "Start outreach before creators can reply.")
+        sender = str(body.get("from") or st.creator_email).strip().lower()
+        last = engine.db.one("SELECT subject, provider_message_id FROM outbox WHERE run_id=? AND invite_id=? AND kind='creator' "
+                             "AND status='sent' ORDER BY created_at DESC, rowid DESC LIMIT 1", (run_id, inv))
+        if last is None:
+            raise HTTPException(400, "We haven't emailed this creator, so there is nothing to reply to.")
+        engine.provider.deliver_inbound(sender=sender, subject="Re: " + last["subject"], body=text,
+                                        now=engine.clock.now(), in_reply_to=last["provider_message_id"])
+        engine.clock.advance(minutes=1)
+        engine.tick()
+        return _respond(engine, run_id)
+
+    @app.post("/api/campaign/advance")
+    async def campaign_advance(request: Request):
+        """Sandbox: move the campaign clock forward (minutes), or to the end of the window."""
+        body = await _json(request)
+        engine, run_id = _load(body)
+        run = engine.db.run(run_id)
+        if run["status"] not in ("RUNNING", "PAUSED"):
+            return _respond(engine, run_id)
+        to_end = bool(body.get("to_end"))
+        try:
+            minutes = 999 if to_end else max(1, min(120, int(body.get("minutes") or 1)))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "minutes must be a whole number.")
+        for _ in range(minutes):
+            engine.clock.advance(minutes=1)
+            engine.tick()
+            if engine.db.run(run_id)["status"] == "COMPLETE":
+                break
+        return _respond(engine, run_id)
 
     # ------------------------------------------------------------------ JSON API
     @app.post("/api/upload")
@@ -298,115 +355,6 @@ clock: {eng.s.CLOCK}{'' if eng.s.CLOCK == 'manual' else f' ×{eng.s.TIME_SCALE:g
         return [dict(r) for r in eng.db.q("SELECT * FROM suppression")]
 
     return app
-
-
-# ---------------------------------------------------------------------- HTML helpers
-CSS = """
-:root{--bg:#fbfaf7;--fg:#1f2421;--muted:#6b716d;--card:#fff;--line:#e6e2da;--accent:#2f6f4f;
---ok:#2f6f4f;--warn:#a86b00;--bad:#b3261e;--info:#3a5a8c}
-@media (prefers-color-scheme:dark){:root{--bg:#141614;--fg:#e9ece8;--muted:#9aa39c;--card:#1d201d;--line:#2d322d;
---accent:#7cc59b;--ok:#7cc59b;--warn:#e0a83a;--bad:#ef7b70;--info:#8fb0e4}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
-main{max-width:1100px;margin:0 auto;padding:24px 16px 64px}h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 8px}
-a{color:var(--accent)}.muted{color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:12px 0}
-form.card label{display:block;margin:0 0 12px;font-weight:600}form.card textarea,form.card input{display:block;margin-top:4px;width:100%;max-width:420px;padding:8px;
-border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg)}
-button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:14px}
-th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}
-.wrap{overflow-x:auto}.st{font-weight:700;font-size:12px;letter-spacing:.02em}
-.st-CONFIRMED,.st-COMPLETE{color:var(--ok)}.st-DECLINED,.st-REJECTED{color:var(--bad)}.st-ESCALATED,.st-PAUSED{color:var(--warn)}
-.st-NO_RESPONSE{color:var(--muted)}.st-RUNNING,.st-AWAITING_REPLY,.st-NEGOTIATING,.st-AWAITING_CLARIFICATION,.st-INVITED,.st-PREFLIGHT{color:var(--info)}
-pre{white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:13px;margin:6px 0}
-.err{color:var(--bad)}.warn{color:var(--warn)}.kpis{display:flex;flex-wrap:wrap;gap:8px}.kpi{background:var(--card);border:1px solid var(--line);
-border-radius:8px;padding:8px 12px;min-width:110px}.kpi b{display:block;font-size:20px}details{margin:4px 0}summary{cursor:pointer}
-"""
-
-
-def _t(iso: str) -> str:
-    return (iso or "")[:16].replace("T", " ")
-
-
-def _oneshot_html(res: dict) -> str:
-    e = html.escape
-    parts = ["<p><a href='/'>← back</a></p><h1>Result</h1>"]
-    if res["status"] == "REJECTED":
-        parts.append("<div class=card><h2 class=err>Roster rejected: nothing was sent to creators</h2><ol>"
-                     + "".join(f"<li>{e(p['text'])}</li>" for p in res["errors"]) + "</ol></div>")
-    if res.get("warnings"):
-        parts.append("<details class=card><summary class=warn>Warnings ({})</summary><ul>".format(len(res["warnings"]))
-                     + "".join(f"<li>{e(p['text'])}</li>" for p in res["warnings"]) + "</ul></details>")
-    if res.get("summary_lines"):
-        parts.append("<h2>Creator outreach summary</h2><pre>" + e("\n".join(res["summary_lines"])) + "</pre>")
-    for x in res.get("escalations", []):
-        parts.append(f"<details class=card><summary><b>{e(x['subject'])}</b></summary><pre>{e(x['body'])}</pre></details>")
-    items = "".join(f"<details><summary>{e(m['at'][11:16])} · <b>{e(m['kind'])}</b> → {e(m['to'])} · {e(m['subject'])}</summary>"
-                    f"<pre>{e(m['body'])}</pre></details>" for m in res.get("emails", []))
-    parts.append(f"<h2>All emails ({len(res.get('emails', []))})</h2><div class=card>{items}</div>")
-    return "".join(parts)
-
-
-def _page(title: str, body: str, refresh: bool = False, status: int = 200) -> HTMLResponse:
-    meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
-    return HTMLResponse(status_code=status, content=f"""<!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">{meta}<title>{html.escape(title)}</title>
-<style>{CSS}</style></head><body><main>{body}</main></body></html>""")
-
-
-def _run_html(eng: Engine, v: dict) -> str:
-    run, e = v["run"], html.escape
-    rep = run["report"]
-    parts = [f"<p><a href='/'>← all runs</a></p><h1>Run {e(run['run_id'])}</h1>",
-             f"<p>File <b>{e(run['filename'] or '')}</b> · status <span class='st st-{run['status']}'>{run['status']}</span>"
-             f"{' · started ' + _t(run['started_at']) if run['started_at'] else ''}"
-             f"{' · deadline ' + _t(run['hard_deadline_at']) if run['hard_deadline_at'] else ''} · now {_t(v['now'])}</p>"]
-    if run["status"] == "PAUSED":
-        parts.append(f"<p class=warn><b>Paused:</b> {e(run['paused_reason'] or '')}</p>")
-    if rep.get("errors"):
-        parts.append("<div class=card><h2 class=err>Roster rejected: nothing was sent to creators</h2><ol>"
-                     + "".join(f"<li>{e(p['text'])}</li>" for p in rep["errors"]) + "</ol></div>")
-    if rep.get("warnings"):
-        parts.append("<details class=card><summary class=warn>Warnings ({})</summary><ul>".format(len(rep["warnings"]))
-                     + "".join(f"<li>{e(p['text'])}</li>" for p in rep["warnings"]) + "</ul></details>")
-    if run["status"] == "PREFLIGHT":
-        p = eng.preview(run["run_id"])
-        fe = p["first_email"]
-        parts.append(f"""<div class=card><h2>Pre-flight check passed</h2>
-<p>{p['invitations']} invitations · {p['will_contact']} creators will be emailed
-{('· skipped (asked not to be emailed): ' + ', '.join(p['skipped_suppressed'])) if p['skipped_suppressed'] else ''}<br>
-Budget if everyone accepts: ₹{p['budget_min']:,} (all at standard fee) to ₹{p['budget_max']:,} (all at approved max)<br>
-Summary goes to: {e(', '.join(p['managers']))}</p>
-{f"<p class=muted>First email, to {e(fe['to'])}:</p><pre><b>{e(fe['subject'])}</b>\n\n{e(fe['body'])}</pre>" if fe else ''}
-<form method=post action='/runs/{run['run_id']}/start'><button>Start outreach</button></form>
-<p class=muted>The 2-hour clock starts when you click.</p></div>""")
-    if v["counts"]:
-        parts.append("<div class=kpis>" + "".join(f"<div class=kpi><span class='st st-{k}'>{k}</span><b>{n}</b></div>"
-                                                  for k, n in sorted(v["counts"].items())) + "</div>")
-    if v["summary_lines"]:
-        parts.append("<h2>Summary</h2><pre>" + e("\n".join(v["summary_lines"])) + "</pre>")
-    if v["invitations"]:
-        rows = ""
-        for s in v["invitations"]:
-            why = s.get("escalation_reason") or s.get("decline_reason") or ""
-            nxt = f"{s['next_timer'][0]} at {s['next_timer'][1][11:19]}" if s.get("next_timer") else ""
-            rows += (f"<tr><td>{e(s['invite_id'])}</td><td>{e(s['creator_name'])}<br><span class=muted>{e(s['creator_id'])}</span></td>"
-                     f"<td><span class='st st-{s['status']}'>{s['status']}</span><br><span class=muted>{e(why)}</span></td>"
-                     f"<td>₹{s['standard_fee']:,} / ₹{s['max_fee']:,}</td><td>{('₹' + format(s['current_offer'], ',')) if s['current_offer'] else '-'}</td>"
-                     f"<td>{('₹' + format(s['final_fee'], ',')) if s['final_fee'] else '-'}</td>"
-                     f"<td>{s['outbound_count']}</td><td>{'✓' if s['counter_used'] else ''}{'C' if s['clarification_used'] else ''}"
-                     f"{'R' if s['reminder_sent'] else ''}</td><td class=muted>{nxt}</td></tr>")
-        parts.append("<h2>Invitations</h2><div class=wrap><table><tr><th>Invite</th><th>Creator</th><th>Status</th><th>Std / max</th>"
-                     "<th>On table</th><th>Final</th><th>Emails</th><th>Used</th><th>Next</th></tr>" + rows + "</table></div>"
-                     "<p class=muted>Used: ✓ counter-offer · C clarification · R reminder</p>")
-    if v["outbox"]:
-        items = "".join(f"<details><summary>{o['created_at'][11:19]} · <b>{e(o['kind'])}</b> → {e(o['recipient'])} · "
-                        f"{e(o['subject'])} · <span class=muted>{o['status']}</span></summary><pre>{e(o['body'])}</pre></details>"
-                        for o in v["outbox"])
-        parts.append(f"<h2>Emails ({len(v['outbox'])})</h2><div class=card>{items}</div>")
-    ev = "".join(f"<tr><td>{x['at'][11:19]}</td><td>{e(x['invite_id'] or '')}</td><td>{e(x['type'])}</td>"
-                 f"<td class=muted>{e((x['detail_json'] or '')[:220])}</td></tr>" for x in v["events"][-60:])
-    parts.append(f"<h2>Timeline</h2><div class=wrap><table><tr><th>Time</th><th>Invite</th><th>Event</th><th>Detail</th></tr>{ev}</table></div>")
-    return "".join(parts)
 
 
 app = create_app() if __name__ != "__main__" and not __import__("os").environ.get("GLOWLEAF_NO_APP") else None

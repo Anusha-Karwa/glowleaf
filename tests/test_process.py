@@ -132,12 +132,3 @@ def test_wrong_method_unknown_route_and_app_keeps_running(c):
     assert c.get("/api/runs/does-not-exist").status_code == 404
     assert c.post("/api/runs/does-not-exist/start").status_code == 404
     assert c.get("/").status_code == 200 and c.get("/api/health").json()["ok"]
-
-
-def test_html_forms_show_errors_instead_of_crashing(c):
-    r = c.post("/process", data={"replies": ""})
-    assert r.status_code == 400 and "No file uploaded" in r.text
-    r = c.post("/process", files={"file": ("r.xlsx", TEMPLATE.read_bytes())}, data={"replies": "{bad"})
-    assert r.status_code == 400 and "not valid JSON" in r.text
-    r = c.post("/process", files={"file": ("r.xlsx", TEMPLATE.read_bytes())}, data={"replies": '{"INV-001": ["12k"]}'})
-    assert r.status_code == 200 and "INV-001 | CONFIRMED | 12000" in r.text

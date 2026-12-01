@@ -55,6 +55,23 @@ To use Claude for reading replies, put `ANTHROPIC_API_KEY` in `.env`. Without a 
 deterministic rule-based reader is used. It scores 100% on the labelled set in
 `evals/cases/interpretation.yaml`.
 
+## The dashboard
+
+Open the app and you get **Glowleaf Creator Studio**:
+
+1. **Campaigns**: every campaign you've run in this browser, with progress and budget at a glance.
+2. **New campaign**: upload the roster (or a sample). The whole file is checked first. If anything is wrong, you see every problem with its row and how to fix it, the manager is emailed the same list, and **no creator is contacted**.
+3. **Review**: when the file is clean, you see each creator, their standard fee and approved maximum, the budget range, and the exact first email. Nothing has been sent yet.
+4. **Launch & track**: invitations go out and the 2-hour clock starts. The dashboard shows:
+   - who is confirmed, in conversation, needs your decision, declined or silent;
+   - the budget committed so far, and a check that no deal is above its approved maximum;
+   - each creator's full conversation, with every decision explained in plain English;
+   - your inbox (escalations and the one summary), and an activity log.
+
+**Sandbox mode.** No real emails are sent. You play the creators by replying from their conversation, and you move the simulated clock forward (+5 min, +15 min, Play, or Run to the end). In live use, creators reply by email and the clock is real.
+
+Each campaign is kept in the browser as a signed snapshot that is sent with every action. That makes the dashboard work reliably on Vercel without a database, and any edit to the snapshot is rejected.
+
 ## API for automated testing
 
 `POST /api/process` runs a whole campaign in one request and returns the outcome. The 2-hour

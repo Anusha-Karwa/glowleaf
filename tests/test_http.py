@@ -13,34 +13,80 @@ def client():
     return TestClient(create_app(e)), e
 
 
-def test_pages_and_upload_flow():
+def test_dashboard_page_assets_and_samples():
     c, e = client()
     with c:
-        assert c.get("/").status_code == 200
-        r = c.post("/api/upload", files={"file": ("t.xlsx", TEMPLATE.read_bytes())}, data={"uploader_email": "m@example.com"})
-        body = r.json()
-        assert body["status"] == "PREFLIGHT" and body["preview"]["budget_min"] == 10000 and body["preview"]["budget_max"] == 14000
-        rid = body["run_id"]
-        assert c.get("/sandbox/mailbox").json() == []                   # nothing sent before Start
-        page = c.get(f"/runs/{rid}")
-        assert "Start outreach" in page.text and "[INV-001]" in page.text
-        assert c.post(f"/api/runs/{rid}/start").json()["status"] == "RUNNING"
-        mails = c.get("/sandbox/mailbox", params={"address": "riya.kapoor@example.com"}).json()
-        assert len(mails) == 1
-        c.post("/sandbox/inbound", json={"sender": "riya.kapoor@example.com", "subject": "Re: " + mails[0]["subject"],
-                                         "body": "I'd do it for 12k", "in_reply_to": mails[0]["message_id"]})
-        c.post("/sandbox/clock/advance", json={"minutes": 1})
-        v = c.get(f"/api/runs/{rid}").json()
-        assert v["summary_lines"] == ["INV-001 | CONFIRMED | 12000"] and v["run"]["status"] == "COMPLETE"
-        assert "INV-001 | CONFIRMED | 12000" in c.get(f"/runs/{rid}").text
+        home = c.get("/")
+        assert home.status_code == 200 and "Glowleaf" in home.text and "/static/app.js" in home.text
+        assert c.get("/static/app.js").status_code == 200 and c.get("/static/styles.css").status_code == 200
+        for n in ("sample_roster.xlsx", "demo_roster_20.xlsx", "broken_roster.xlsx"):
+            r = c.get(f"/samples/{n}")
+            assert r.status_code == 200 and r.content[:2] == b"PK"
+        assert c.get("/samples/../app/api.py").status_code == 404
+        assert c.get("/static/..%2Fapi.py").status_code == 404
 
 
-def test_html_upload_form_and_rejection_page():
+def test_campaign_flow_through_the_dashboard_api():
     c, e = client()
     with c:
-        r = c.post("/upload", files={"file": ("bad.xlsx", b"not excel")}, data={"uploader_email": "m@example.com"},
-                   follow_redirects=True)
-        assert "Roster rejected" in r.text and "nothing was sent to creators" in r.text
+        r = c.post("/api/campaign/check", files={"file": ("s.xlsx", TEMPLATE.read_bytes())}, data={"uploader_email": "m@example.com"})
+        j = r.json()
+        v = j["view"]
+        assert v["status"] == "PREFLIGHT" and v["preview"]["budget_min"] == 10000 and v["creators"][0]["name"] == "Riya Kapoor"
+        assert v["inbox"] == []                                   # nothing sent before launch
+        j = c.post("/api/campaign/start", json={"snapshot": j["snapshot"]}).json()
+        assert j["view"]["status"] == "RUNNING" and j["view"]["creators"][0]["status"] == "AWAITING_REPLY"
+        j = c.post("/api/campaign/reply", json={"snapshot": j["snapshot"], "invite_id": "INV-001", "text": "I'd do it for 12k"}).json()
+        v = j["view"]
+        cr = v["creators"][0]
+        assert cr["status"] == "CONFIRMED" and cr["final_fee"] == 12000 and v["status"] == "COMPLETE"
+        assert v["summary"]["body"] == "INV-001 | CONFIRMED | 12000"
+        texts = [m.get("text", "") for m in cr["thread"] if m["kind"] == "decision"]
+        assert any("within the approved maximum" in t for t in texts)
+        assert [m["kind"] for m in cr["thread"]][:2] == ["out", "decision"] or "out" in [m["kind"] for m in cr["thread"]]
+        assert v["budget"]["committed"] == 12000 and v["budget"]["above_max"] == 0
+
+
+def test_campaign_advance_reaches_the_end_and_explains_timeouts():
+    c, e = client()
+    with c:
+        j = c.post("/api/campaign/check", files={"file": ("s.xlsx", TEMPLATE.read_bytes())}).json()
+        j = c.post("/api/campaign/start", json={"snapshot": j["snapshot"]}).json()
+        j = c.post("/api/campaign/advance", json={"snapshot": j["snapshot"], "minutes": 40}).json()
+        assert j["view"]["creators"][0]["reminder_sent"] and j["view"]["minute"] == 40
+        j = c.post("/api/campaign/advance", json={"snapshot": j["snapshot"], "to_end": True}).json()
+        v = j["view"]
+        assert v["status"] == "COMPLETE" and v["summary"]["body"] == "INV-001 | NO_RESPONSE | -"
+        assert any("No reply 35 minutes after the reminder" in a["text"] for a in v["activity"])
+
+
+def test_rejected_file_in_the_dashboard():
+    c, e = client()
+    with c:
+        broken = (TEMPLATE.parent / "broken_roster.xlsx").read_bytes()
+        v = c.post("/api/campaign/check", files={"file": ("b.xlsx", broken)}).json()["view"]
+        assert v["status"] == "REJECTED" and len(v["errors"]) == 4 and v["creators"] == []
+        assert v["inbox"][0]["subject"] == "Roster upload rejected: 4 problems found"
+
+
+def test_campaign_api_rejects_bad_requests_cleanly():
+    c, e = client()
+    with c:
+        assert c.post("/api/campaign/start", json={"snapshot": "nonsense"}).status_code == 400
+        assert c.post("/api/campaign/start", content=b"not json", headers={"content-type": "application/json"}).status_code == 400
+        j = c.post("/api/campaign/check", files={"file": ("s.xlsx", TEMPLATE.read_bytes())}).json()
+        snap = j["snapshot"]
+        tampered = snap[:-6] + ("A" if snap[-6] != "A" else "B") + snap[-5:]
+        r = c.post("/api/campaign/start", json={"snapshot": tampered})
+        assert r.status_code == 400 and "integrity" in r.json()["error"]
+        r = c.post("/api/campaign/reply", json={"snapshot": snap, "invite_id": "INV-001", "text": "yes"})
+        assert r.status_code == 400 and "Start outreach" in r.json()["error"]
+        j = c.post("/api/campaign/start", json={"snapshot": snap}).json()
+        assert c.post("/api/campaign/start", json={"snapshot": j["snapshot"]}).status_code == 400   # can't launch twice
+        assert c.post("/api/campaign/reply", json={"snapshot": j["snapshot"], "invite_id": "INV-001", "text": ""}).status_code == 400
+        assert c.post("/api/campaign/reply", json={"snapshot": j["snapshot"], "invite_id": "INV-999", "text": "hi"}).status_code == 400
+        assert c.post("/api/campaign/advance", json={"snapshot": j["snapshot"], "minutes": "abc"}).status_code == 400
+        assert c.get("/api/health").json()["ok"]
 
 
 def test_eval_cases_through_http_only():

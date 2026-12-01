@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS interpretations (
     interpreter TEXT, prompt_version TEXT,
     cleaned_reply TEXT, output_json TEXT, error TEXT, at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status);
 CREATE INDEX IF NOT EXISTS idx_inbound_unprocessed ON inbound(processed_at);
 CREATE INDEX IF NOT EXISTS idx_events_run ON events(run_id, id);
@@ -120,9 +121,11 @@ def iso(dt: Optional[datetime]) -> Optional[str]:
 
 
 class DB:
-    def __init__(self, path: str = ":memory:"):
+    def __init__(self, path: str = ":memory:", data: Optional[bytes] = None):
         self.path = path
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        if data is not None:
+            self.conn.deserialize(data)       # restore a snapshot (see app/snapshot.py)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         if path != ":memory:":
@@ -177,6 +180,10 @@ class DB:
                   type_: str, detail: Any = None) -> None:
         c.execute("INSERT INTO events (run_id, invite_id, at, type, detail_json) VALUES (?,?,?,?,?)",
                   (run_id, invite_id, iso(at), type_, json.dumps(detail, default=str) if detail is not None else None))
+
+    def to_bytes(self) -> bytes:
+        with self.lock:
+            return self.conn.serialize()
 
     def is_suppressed(self, email: str) -> bool:
         return self.one("SELECT 1 FROM suppression WHERE email=?", (email.strip().lower(),)) is not None
