@@ -103,3 +103,13 @@ def test_eval_cases_through_http_only():
         for n, case in enumerate(picked, 1):
             ok, fails, _ = assess(case, run_case(t, n, case), t, use_llm_judge=False)
             assert ok, (case["id"], fails)
+
+
+def test_dashboard_page_has_config_built_in_and_cacheable_assets():
+    from fastapi.testclient import TestClient
+    from app.api import create_app
+    c = TestClient(create_app(store=None))
+    r = c.get("/")
+    assert "window.__GL_CONFIG__=" in r.text and "/static/app.js?v=" in r.text and "s-maxage" in r.headers["cache-control"]
+    js = c.get("/static/app.js")
+    assert js.status_code == 200 and "immutable" in js.headers["cache-control"]

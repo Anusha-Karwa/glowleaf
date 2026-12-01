@@ -485,7 +485,10 @@ function drawDashboard(v) {
   document.querySelectorAll("[data-goto]").forEach(x => x.onclick = e => { e.preventDefault(); ui.tab = x.dataset.goto; drawDashboard(current.view); window.scrollTo({ top: document.querySelector(".tabs").offsetTop - 70, behavior: "smooth" }); });
   const checknow = document.getElementById("checknow");
   if (checknow) checknow.onclick = () => syncNow(true);
-  if (EMAIL === "live" && ["RUNNING", "PAUSED"].includes(v.status)) startLivePolling();
+  if (EMAIL === "live" && ["RUNNING", "PAUSED"].includes(v.status)) {
+    if (!ui.poll) setTimeout(() => syncNow(false), 300);   // pick up replies straight away, then every 15 s
+    startLivePolling();
+  }
   const resume = document.getElementById("resume");
   if (resume) resume.onclick = () => autoRun();
   const toend = document.getElementById("toend");
@@ -712,7 +715,7 @@ function renderHow() {
 
 (async () => {
   try {
-    const cfg = await api("/api/config");
+    const cfg = window.__GL_CONFIG__ || await api("/api/config");
     STORAGE = cfg.storage || "browser"; EMAIL = cfg.email || "sandbox"; SENDER = cfg.sender;
     const pill = document.querySelector(".sandbox-pill");
     if (EMAIL === "live") { pill.textContent = "Live email" + (SENDER ? " · from " + SENDER : ""); pill.classList.add("live"); pill.title = "Real emails are sent to the addresses in your file. Replies are read from this mailbox."; }

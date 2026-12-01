@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import zlib
+from contextlib import contextmanager
 from typing import Optional
 
 SCHEMA = """
@@ -88,12 +91,46 @@ class PostgresStore:
         self._psycopg = psycopg
         self.url = url
         self._ready = False
+        self._cached = None                 # one connection, reused while this server instance is warm
+        self._lock = threading.Lock()
+        self._used = 0.0
 
-    def _conn(self):
+    def _connect(self):
         try:
-            return self._psycopg.connect(self.url, connect_timeout=10, autocommit=False)
+            return self._psycopg.connect(self.url, connect_timeout=10, autocommit=True)
         except Exception as exc:
             raise StoreError(f"Can't reach the campaign database ({type(exc).__name__}). Please try again.") from exc
+
+    @contextmanager
+    def _conn(self):
+        """A transaction on a connection that is reused while this server instance stays warm.
+        Opening a new TLS connection to Neon costs several round trips; a connection idle for a while
+        is checked first and replaced if the server dropped it."""
+        with self._lock:
+            c = self._cached
+            if c is not None and (c.closed or c.broken or time.monotonic() - self._used > 20):
+                try:
+                    c.execute("SELECT 1")
+                except Exception:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                    c = None
+            if c is None:
+                c = self._cached = self._connect()
+            try:
+                with c.transaction():
+                    yield c
+            except self._psycopg.OperationalError as exc:
+                self._cached = None
+                try:
+                    c.close()
+                except Exception:
+                    pass
+                raise StoreError("Lost the connection to the campaign database. Please try again.") from exc
+            finally:
+                self._used = time.monotonic()
 
     def ensure_schema(self) -> None:
         if self._ready:

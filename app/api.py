@@ -6,6 +6,7 @@ Run:  uvicorn app.api:app --reload
 from __future__ import annotations
 
 import html
+import hashlib
 import json
 import logging
 import threading
@@ -150,7 +151,10 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
     @app.middleware("http")
     async def lazy_tick(request: Request, call_next):
         # Without a background worker (Vercel), timers advance whenever the app is used.
-        if not eng.s.WORKER_ENABLED and eng.s.CLOCK != "manual" and time.monotonic() - last_tick["t"] > 1:
+        # Only the legacy single-run endpoints use the shared engine; campaigns live in the database
+        # and move forward through /api/campaign/* and /api/sync. Never touch a mailbox on every request.
+        if (request.url.path.startswith(("/api/runs", "/api/sandbox")) and isinstance(eng.provider, SandboxEmailProvider)
+                and not eng.s.WORKER_ENABLED and eng.s.CLOCK != "manual" and time.monotonic() - last_tick["t"] > 1):
             last_tick["t"] = time.monotonic()
             try:
                 eng.tick()
@@ -181,9 +185,24 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
         return data
 
     # ------------------------------------------------------------------ the dashboard (single page app)
+    def _config() -> dict:
+        return {"ok": True, "storage": "database" if store is not None else "browser",
+                "email": "live" if live else "sandbox",
+                "sender": eng.s.sender_address if live else None,
+                "timers": {"remind": eng.s.T_REMIND_MINUTES, "giveup": eng.s.T_GIVEUP_MINUTES,
+                           "hard_stop": eng.s.T_HARD_MINUTES, "window": eng.s.OUTREACH_WINDOW_MINUTES},
+                "problem": ("Live email needs the database (Neon) to be connected." if eng.s.live_email and store is None else None)}
+
+    asset_v = hashlib.sha1(b"".join((STATIC / n).read_bytes() for n in ("app.js", "styles.css"))).hexdigest()[:10]
+
     @app.get("/", response_class=HTMLResponse)
     def home():
-        return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8"))
+        # config is built into the page (no extra request), assets are versioned so browsers and the CDN can cache them
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        html = html.replace("/static/styles.css", f"/static/styles.css?v={asset_v}").replace("/static/app.js", f"/static/app.js?v={asset_v}")
+        cfg = json.dumps(_config()).replace("</", "<\\/")
+        html = html.replace("<script src=", f"<script>window.__GL_CONFIG__={cfg};</script>\n<script src=", 1)
+        return HTMLResponse(html, headers={"Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=86400"})
 
     @app.get("/static/{name}")
     def static_file(name: str):
@@ -191,7 +210,8 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
         if not re.fullmatch(r"[\w.-]+", name) or not f.is_file():
             raise HTTPException(404, "not found")
         return FileResponse(f, media_type={"js": "application/javascript", "css": "text/css",
-                                           "svg": "image/svg+xml"}.get(name.rsplit(".", 1)[-1]))
+                                           "svg": "image/svg+xml"}.get(name.rsplit(".", 1)[-1]),
+                            headers={"Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable"})
 
     @app.get("/samples/{name}")
     def sample(name: str):
@@ -234,12 +254,7 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE, mailbox=No
 
     @app.get("/api/config")
     def config():
-        return {"ok": True, "storage": "database" if store is not None else "browser",
-                "email": "live" if live else "sandbox",
-                "sender": eng.s.sender_address if live else None,
-                "timers": {"remind": eng.s.T_REMIND_MINUTES, "giveup": eng.s.T_GIVEUP_MINUTES,
-                           "hard_stop": eng.s.T_HARD_MINUTES, "window": eng.s.OUTREACH_WINDOW_MINUTES},
-                "problem": ("Live email needs the database (Neon) to be connected." if eng.s.live_email and store is None else None)}
+        return _config()
 
     def _sync(cid: Optional[str] = None) -> dict:
         from .live import sync_all

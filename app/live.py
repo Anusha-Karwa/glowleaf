@@ -43,6 +43,14 @@ def _match(engine, run_id: str, m) -> Optional[str]:
 
 def sync_all(store, settings, smtp) -> dict:
     """Move every running live campaign forward. Returns what happened, for the dashboard."""
+    try:
+        return _sync_all(store, settings, smtp)
+    finally:
+        if hasattr(smtp, "close"):
+            smtp.close()
+
+
+def _sync_all(store, settings, smtp) -> dict:
     now = utcnow()
     report = {"checked_at": now.isoformat(), "new_replies": 0, "campaigns": 0, "inbox": "ok"}
     try:

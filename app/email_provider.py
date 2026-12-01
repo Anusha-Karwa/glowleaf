@@ -10,6 +10,7 @@ from __future__ import annotations
 import email as email_lib
 import email.utils
 import imaplib
+import re
 import smtplib
 import uuid
 from dataclasses import dataclass, field
@@ -196,32 +197,40 @@ class SMTPIMAPProvider:
         return imap
 
     def fetch_new(self, now: datetime) -> list[InboundEmail]:
-        """Unread messages in the inbox, read WITHOUT marking them read (BODY.PEEK).
-        Call mark_seen() once they have been processed and saved."""
+        """Unread messages in the inbox, read WITHOUT marking them read (BODY.PEEK), in one request.
+        The IMAP session stays open so mark_seen() can reuse it; close() ends it."""
+        self.close()
         imap = self._imap()
+        self._session = imap
         out: list[InboundEmail] = []
         try:
             _, data = imap.uid("search", None, "UNSEEN")
-            for uid in (data[0].split() if data and data[0] else [])[-200:]:
-                _, msg_data = imap.uid("fetch", uid, "(BODY.PEEK[])")
-                raw = next((part[1] for part in msg_data if isinstance(part, tuple)), None)
-                if raw is None:
-                    continue
-                out.append(parse_message(raw, now, uid.decode()))
-        finally:
-            try:
-                imap.logout()
-            except Exception:
-                pass
+            uids = (data[0].split() if data and data[0] else [])[-200:]
+            if uids:
+                _, msg_data = imap.uid("fetch", b",".join(uids), "(UID BODY.PEEK[])")
+                for part in msg_data:
+                    if not isinstance(part, tuple):
+                        continue
+                    m = re.search(rb"UID (\d+)", part[0])
+                    out.append(parse_message(part[1], now, m.group(1).decode() if m else None))
+        except (imaplib.IMAP4.abort, OSError) as exc:
+            self.close()
+            raise TransientInboxError(str(exc)) from exc
         return out
 
     def mark_seen(self, uids: list[str]) -> None:
         if not uids:
-            return
-        imap = self._imap()
+            return self.close()
+        imap = getattr(self, "_session", None) or self._imap()
         try:
             imap.uid("store", ",".join(uids), "+FLAGS", "(\\Seen)")
         finally:
+            self._session = imap
+            self.close()
+
+    def close(self) -> None:
+        imap, self._session = getattr(self, "_session", None), None
+        if imap is not None:
             try:
                 imap.logout()
             except Exception:
@@ -250,9 +259,17 @@ def parse_message(raw: bytes, now: datetime, uid: Optional[str] = None) -> Inbou
                  or subject.lower().startswith(("delivery status notification", "undeliverable", "mail delivery failed",
                                                 "returned mail", "delivery failure")))
     refs = (msg.get("References") or "").split()
+    received = now
+    try:
+        sent = email.utils.parsedate_to_datetime(msg.get("Date"))
+        if sent is not None:
+            sent = sent.astimezone(now.tzinfo) if now.tzinfo else sent.replace(tzinfo=None)
+            received = min(now, sent)
+    except (TypeError, ValueError, IndexError):
+        pass
     return InboundEmail(
         message_id=(msg.get("Message-ID") or f"<{uuid.uuid4().hex}@unknown>").strip(),
-        sender=sender, subject=subject, body=_text_of(msg), received_at=now,
+        sender=sender, subject=subject, body=_text_of(msg), received_at=received,
         in_reply_to=(msg.get("In-Reply-To") or "").strip() or None, references=refs,
         auto_submitted=(msg.get("Auto-Submitted", "no").lower() != "no" or bool(msg.get("X-Autoreply"))
                         or msg.get("Precedence", "").lower() in ("bulk", "auto_reply", "junk")),

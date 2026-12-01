@@ -143,3 +143,16 @@ def test_sandbox_actions_are_refused_in_live_mode(live):
     cid, v = launch(c)
     assert c.post("/api/campaign/advance", json={"id": cid, "minutes": 5}).status_code == 400
     assert c.post("/api/campaign/reply", json={"id": cid, "invite_id": "INV-001", "text": "yes"}).status_code == 400
+
+
+def test_parse_message_uses_the_date_header_but_never_the_future():
+    from datetime import datetime, timezone
+    from app.email_provider import parse_message
+    now = datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)
+    raw = (b"From: Riya <riya@example.com>\r\nSubject: Re: [INV-001] Hi\r\nDate: Tue, 01 Dec 2026 14:50:00 +0000\r\n"
+           b"Message-ID: <a@b>\r\n\r\nMy rate is 12k")
+    m = parse_message(raw, now, "7")
+    assert m.received_at == datetime(2026, 12, 1, 14, 50, tzinfo=timezone.utc) and m.uid == "7"
+    future = raw.replace(b"14:50:00", b"18:00:00")
+    assert parse_message(future, now).received_at == now
+    assert parse_message(raw.replace(b"Date: Tue, 01 Dec 2026 14:50:00 +0000\r\n", b"Date: garbage\r\n"), now).received_at == now
