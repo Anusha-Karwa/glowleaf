@@ -445,7 +445,7 @@ a.stat.bad:not(.quiet):hover { background: var(--bad-bg); } a.stat.bad:not(.quie
   .sidebar .brand { flex-wrap: wrap; row-gap: 0; }
   .sidebar .brand-sub { flex-basis: 100%; margin: 2px 0 0 36px; font-size: 11px; }
 }
-.camp-table .c-name { max-width: 300px; }
+.camp-table .c-name { max-width: 250px; }
 .ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camp-table th, .camp-table td { padding-left: 12px; padding-right: 12px; }
 .camp-table .c-progress { min-width: 170px; }
