@@ -448,5 +448,5 @@ a.stat.bad:not(.quiet):hover { background: var(--bad-bg); } a.stat.bad:not(.quie
 .camp-table .c-name { max-width: 300px; }
 .ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camp-table th, .camp-table td { padding-left: 12px; padding-right: 12px; }
-.camp-table .c-progress { min-width: 130px; }
+.camp-table .c-progress { min-width: 170px; }
 @media (max-width: 720px) { .camp-table .c-name { max-width: none; } }
