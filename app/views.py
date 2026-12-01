@@ -34,6 +34,7 @@ REASONS = {
     "guard_block": "the safety check stopped an email",
     "system_abort": "the inbox was unavailable at the deadline",
     "system_timeout": "a reply arrived too late to process",
+    "missing_data": "missing or invalid data in the roster, so not contacted",
 }
 OFF_BRIEF_LABEL = {
     "exclusivity": "exclusivity", "content_usage_rights": "use of their content in ads",
@@ -199,6 +200,9 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
             reason = REASONS.get(s.escalation_reason or "", s.escalation_reason)
         elif s.status == "DECLINED":
             reason = s.decline_reason
+        if s.escalation_reason == "missing_data":
+            label, tone, meaning = ("Missing data: not contacted", "bad",
+                                    "This row of the roster had missing or invalid data, so the creator was never emailed.")
         creators.append({
             "invite_id": s.invite_id, "creator_id": s.creator_id, "name": s.creator_name, "email": s.creator_email,
             "niche": s.niche, "campaign": s.campaign, "product": s.product, "deliverables": s.deliverables,
@@ -218,6 +222,7 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
         quote = next((m["body"] for m in reversed(threads[s.invite_id]) if m["kind"] == "in"), "")
         esc = next((o for o in outbox if o["invite_id"] == s.invite_id and o["template"] == "escalation"), None)
         decisions.append({"invite_id": s.invite_id, "name": s.creator_name, "reason": REASONS.get(s.escalation_reason or "", ""),
+                          "missing_data": s.escalation_reason == "missing_data",
                           "detail": s.escalation_detail, "quote": quote, "standard_fee": s.standard_fee, "max_fee": s.max_fee,
                           "asked": s.creator_asked_fee, "email": esc})
 
@@ -230,7 +235,7 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
     for s in states:
         counts[s.status] += 1
     confirmed = [s for s in states if s.status == "CONFIRMED"]
-    contacted = [s for s in states if not (s.opted_out and s.outbound_count == 0)]
+    contacted = [s for s in states if not (s.opted_out and s.outbound_count == 0) and s.escalation_reason != "missing_data"]
     summary = next((o for o in outbox if o["template"] == "summary"), None)
     campaigns = sorted({s.campaign for s in states})
     minute_now = _minute(now, start) if start else 0
@@ -246,6 +251,7 @@ def campaign_view(engine: Engine, run_id: str) -> Optional[dict]:
         "timeline": {"window": engine.s.OUTREACH_WINDOW_MINUTES, "hard_stop": engine.s.T_HARD_MINUTES,
                      "remind": engine.s.T_REMIND_MINUTES, "giveup": engine.s.T_GIVEUP_MINUTES},
         "errors": report.get("errors", []), "warnings": report.get("warnings", []),
+        "partial": report.get("partial"), "skipped": report.get("skipped"),
         "preview": engine.preview(run_id) if run["status"] == "PREFLIGHT" else None,
         "counts": counts,
         "groups": {

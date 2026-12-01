@@ -271,6 +271,43 @@ def create_app(engine: Optional[Engine] = None, store=_DEFAULT_STORE) -> FastAPI
                 for email, reason in store.do_not_contact():
                     c.execute("INSERT OR IGNORE INTO suppression (email, reason, created_at) VALUES (?,?,?)", (email, reason, now))
         out = engine.upload(content, name, uploader_email)
+        if out["status"] == "REJECTED":
+            # keep the file so the manager can choose to continue with the complete invitations
+            import base64
+            with engine.db.tx() as c:
+                for k, v in (("roster_file", base64.b64encode(content).decode()), ("roster_name", name),
+                             ("uploader", uploader_email or "")):
+                    c.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+        return _respond(engine, out["run_id"], new=True)
+
+    @app.post("/api/campaign/proceed")
+    async def campaign_proceed(request: Request):
+        """The manager's choice after a rejection: go ahead with the complete invitations only.
+        The incomplete ones are never contacted and stay in the campaign as 'missing data'."""
+        import base64
+        body = await _json(request)
+        old, old_id, _ = _load(body)
+        if old.db.run(old_id)["status"] != "REJECTED":
+            raise HTTPException(400, "This roster had no problems; there is nothing to skip.")
+        row = {r["key"]: r["value"] for r in old.db.q("SELECT key, value FROM meta WHERE key IN ('roster_file','roster_name','uploader')")}
+        if "roster_file" not in row:
+            raise HTTPException(400, "The original file isn't available any more. Please upload it again.")
+        plan = (json.loads(old.db.run(old_id)["report_json"] or "{}").get("partial") or {})
+        if not plan.get("possible"):
+            raise HTTPException(400, plan.get("why_not") or "This file can't be used with the incomplete rows skipped.")
+        engine = snapshot.new_engine(eng.s)
+        if store is not None:
+            now = engine.clock.now().isoformat()
+            with engine.db.tx() as c:
+                for email, reason in store.do_not_contact():
+                    c.execute("INSERT OR IGNORE INTO suppression (email, reason, created_at) VALUES (?,?,?)", (email, reason, now))
+        try:
+            out = engine.upload(base64.b64decode(row["roster_file"]), row.get("roster_name") or "roster.xlsx",
+                                row.get("uploader") or "", skip_incomplete=True)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if store is not None:
+            store.delete(old_id)          # the rejected upload is replaced by the new campaign
         return _respond(engine, out["run_id"], new=True)
 
     @app.post("/api/campaign/start")

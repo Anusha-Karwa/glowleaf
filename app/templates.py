@@ -103,6 +103,7 @@ def render_escalation(s: InvitationState, reason: str, detail: str, creator_text
         "guard_block": "The safety check blocked an outgoing email for this thread.",
         "system_abort": "The inbox could not be read, so the system stopped before finishing this thread.",
         "system_timeout": "A reply arrived but could not be processed before the deadline.",
+        "missing_data": "The roster row for this invitation had missing or invalid data, so the creator was not contacted.",
     }.get(reason, reason)
     options = {
         "off_brief": "- Agree to the request (and the fee), and reply to the creator yourself\n"

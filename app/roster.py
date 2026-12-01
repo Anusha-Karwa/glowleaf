@@ -56,6 +56,7 @@ class RosterResult:
     creators: dict[str, CreatorRow] = field(default_factory=dict)
     invitations: list[InviteRow] = field(default_factory=list)
     sheets_found: list[str] = field(default_factory=list)
+    _creator_rows: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -69,12 +70,53 @@ class RosterResult:
                 seen.append(e)
         return seen
 
+    # ---------------------------------------------------------------- partial launch
+    def affected_invites(self) -> tuple[dict[str, list[str]], list[str]]:
+        """Map each blocking problem to the invitations it affects.
+
+        Returns (skipped: invite label -> problem texts, file_level: problem texts that affect the
+        whole file, such as a missing sheet or column, so no partial launch is possible)."""
+        by_row = {inv.row: inv for inv in self.invitations}
+        creator_at_row = {c.row: c.creator_id for rows in self._creator_rows.values() for c in rows}
+        invites_of: dict[str, list[str]] = {}
+        for inv in self.invitations:
+            invites_of.setdefault(inv.creator_id, []).append(inv.invite_id or f"row {inv.row}")
+        skipped: dict[str, list[str]] = {}
+        file_level: list[str] = []
+        for p in self.errors:
+            if p.sheet == "Invitations" and p.row and p.row in by_row:
+                inv = by_row[p.row]
+                skipped.setdefault(inv.invite_id or f"row {inv.row}", []).append(p.line())
+            elif p.sheet == "Creators" and p.row and p.row in creator_at_row:
+                for label in invites_of.get(creator_at_row[p.row], []):
+                    skipped.setdefault(label, []).append(p.line())
+            else:
+                file_level.append(p.line())
+        # a duplicate invite_id makes both rows ambiguous: skip every row with that ID
+        for label in list(skipped):
+            for inv in self.invitations:
+                if inv.invite_id == label:
+                    skipped.setdefault(label, [])
+        return skipped, file_level
+
+    def partial_plan(self) -> dict:
+        skipped, file_level = self.affected_invites()
+        clean = [inv for inv in self.invitations if (inv.invite_id or f"row {inv.row}") not in skipped]
+        possible = bool(self.errors) and not file_level and bool(clean)
+        why_not = None
+        if file_level:
+            why_not = "Some problems affect the whole file (for example a missing sheet or column), so it can't be used as it is."
+        elif not clean:
+            why_not = "Every invitation in the file has a problem."
+        return {"possible": possible, "clean": [i.invite_id for i in clean], "skipped": skipped, "why_not": why_not}
+
     def to_dict(self) -> dict:
         return {
             "ok": self.ok,
             "errors": [p.model_dump() | {"text": p.line()} for p in self.errors],
             "warnings": [p.model_dump() | {"text": p.line()} for p in self.warnings],
             "sheets_found": self.sheets_found,
+            "partial": self.partial_plan() if self.errors else None,
         }
 
 
@@ -203,6 +245,7 @@ def validate_roster(
         creator_rows.setdefault(cid, []).append(cr)
         cr._std_err, cr._mx_err = std_err, mx_err  # type: ignore[attr-defined]
 
+    res._creator_rows = creator_rows
     referenced = {_text(r.get("creator_id")) for _, r in parsed.get("Invitations", [])}
     for cid, rows in creator_rows.items():
         first = rows[0]

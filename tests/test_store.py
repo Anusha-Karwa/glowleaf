@@ -125,3 +125,14 @@ def test_opt_out_carries_over_to_every_later_campaign(client):
     cr = v["creators"][0]
     assert cr["status"] == "DECLINED" and cr["emails_sent"] == 0
     assert not [e for e in v["all_emails"] if e["kind"] == "creator"]
+
+
+def test_continue_with_complete_invitations_in_database_mode(client):
+    c, store, url = client
+    broken = (TEMPLATE.parent / "broken_roster.xlsx").read_bytes()
+    old = c.post("/api/campaign/check", files={"file": ("b.xlsx", broken)}).json()
+    assert old["view"]["status"] == "REJECTED"
+    new = c.post("/api/campaign/proceed", json={"id": old["id"]}).json()
+    assert new["view"]["status"] == "PREFLIGHT" and new["id"] != old["id"]
+    ids = [x["id"] for x in c.get("/api/campaigns").json()["campaigns"]]
+    assert ids == [new["id"]]                     # the rejected upload was replaced, not duplicated

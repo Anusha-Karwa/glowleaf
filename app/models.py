@@ -16,7 +16,7 @@ WAITING_STATUSES = {"AWAITING_REPLY", "NEGOTIATING", "AWAITING_CLARIFICATION"}
 
 EscalationReason = Literal[
     "off_brief", "interpreter_failure", "sender_mismatch", "unreachable", "cap_reached",
-    "guard_block", "system_abort", "system_timeout",
+    "guard_block", "system_abort", "system_timeout", "missing_data",
 ]
 
 OffBriefType = Literal[

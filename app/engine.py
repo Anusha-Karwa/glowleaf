@@ -63,12 +63,23 @@ class Engine:
         self._crash_after_provider_send = False   # test hook: simulate a crash mid-send
 
     # ================================================================ upload / preflight / start
-    def upload(self, content: bytes, filename: str, uploader_email: str, confirm: bool = False) -> dict:
+    def upload(self, content: bytes, filename: str, uploader_email: str, confirm: bool = False,
+               skip_incomplete: bool = False) -> dict:
+        """Validate and load a roster.
+
+        By default (and always for automated /api/process calls) any blocking problem rejects the
+        whole file: the manager is told and nothing goes to creators, as the brief requires.
+        `skip_incomplete=True` is the manager's explicit choice, made AFTER she has seen the
+        rejection: the complete invitations go ahead, and each incomplete one is kept in the
+        campaign as ESCALATED "missing data, not contacted", so it is still accounted for."""
         with self.lock:
             now = self.clock.now()
             res = validate_roster(content, suppressed=self.db.suppressed_emails(), today=now.date())
             run_id = f"run-{now.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
             report = res.to_dict()
+            plan = report.get("partial") or {}
+            if not res.ok and skip_incomplete and plan.get("possible"):
+                return self._load_partial(res, report, plan, run_id, filename, uploader_email, now, confirm)
             if not res.ok:
                 recipients = rejection_recipients(res, uploader_email, self.s.FALLBACK_MANAGER_EMAIL)
                 r = render_rejection([p.line() for p in res.errors], filename)
@@ -104,8 +115,60 @@ class Engine:
                 out.update(self.start(run_id))
             return out
 
+    def _load_partial(self, res, report, plan, run_id, filename, uploader_email, now, confirm) -> dict:
+        from datetime import date as _date
+        from .roster import EMAIL_RE
+        managers = res.valid_manager_emails()
+        report_to = (managers[0] if managers else
+                     uploader_email.strip().lower() if uploader_email and EMAIL_RE.match(uploader_email.strip().lower())
+                     else self.s.FALLBACK_MANAGER_EMAIL)
+        if not report_to:
+            raise ValueError("No valid manager or uploader email to report to.")
+        suppressed = set(self.db.suppressed_emails())
+        report["skipped"] = plan["skipped"]
+        with self.db.tx() as c:
+            c.execute("INSERT INTO runs (run_id, filename, uploader_email, uploaded_at, status, report_json) "
+                      "VALUES (?,?,?,?, 'PREFLIGHT', ?)", (run_id, filename, uploader_email, iso(now), json.dumps(report)))
+            seen: set[str] = set()
+            for inv in res.invitations:
+                label = inv.invite_id or f"row {inv.row}"
+                if label in seen:
+                    continue
+                seen.add(label)
+                cr = res.creators.get(inv.creator_id)
+                if label not in plan["skipped"]:
+                    st = InvitationState(
+                        run_id=run_id, invite_id=inv.invite_id, seq=inv.seq, creator_id=cr.creator_id,
+                        creator_name=cr.name, creator_email=cr.email, niche=cr.niche, campaign=inv.campaign,
+                        product=inv.product, deliverables=inv.deliverables, post_deadline=inv.post_deadline,
+                        manager_email=inv.manager_email, standard_fee=cr.standard_fee, max_fee=cr.max_fee,
+                        opted_out=cr.email in suppressed)
+                elif re.fullmatch(r"INV-\d+", inv.invite_id or ""):
+                    fees_ok = bool(cr and cr.standard_fee and cr.max_fee and cr.standard_fee <= cr.max_fee)
+                    detail = "Not contacted because the roster has missing or invalid data: " + " ".join(plan["skipped"][label])
+                    st = InvitationState(
+                        run_id=run_id, invite_id=inv.invite_id, seq=inv.seq, creator_id=inv.creator_id or "?",
+                        creator_name=(cr.name if cr else "") or inv.creator_id or "Unknown creator",
+                        creator_email=(cr.email if cr else "") or "", niche=cr.niche if cr else None,
+                        campaign=inv.campaign or "(no campaign)", product=inv.product,
+                        deliverables=inv.deliverables or "(no deliverables)", post_deadline=inv.post_deadline or now.date(),
+                        manager_email=inv.manager_email if EMAIL_RE.match(inv.manager_email or "") else report_to,
+                        standard_fee=cr.standard_fee if fees_ok else 0, max_fee=cr.max_fee if fees_ok else 0,
+                        status="ESCALATED", is_final=True, escalation_reason="missing_data", escalation_detail=detail)
+                else:
+                    continue   # no usable invite ID: listed in the report only (can't have a summary line)
+                self.db.write_state(c, st, now)
+            self.db.add_event(c, run_id, None, now, "roster_partial",
+                              {"go_ahead": len(plan["clean"]), "skipped": list(plan["skipped"])})
+        out = {"run_id": run_id, "status": "PREFLIGHT", "report": report, "preview": self.preview(run_id)}
+        if confirm:
+            out.update(self.start(run_id))
+        return out
+
     def preview(self, run_id: str) -> dict:
         states = self.db.run_states(run_id)
+        skipped = [s for s in states if s.escalation_reason == "missing_data"]
+        states = [s for s in states if s.escalation_reason != "missing_data"]
         to_contact = [s for s in states if not s.opted_out]
         first = None
         if to_contact:
@@ -119,6 +182,8 @@ class Engine:
             "budget_max": sum(s.max_fee for s in to_contact),
             "managers": sorted({s.manager_email for s in states}),
             "first_email": first,
+            "skipped_missing_data": [{"invite_id": s.invite_id, "creator": s.creator_name, "why": s.escalation_detail}
+                                     for s in skipped],
         }
 
     def start(self, run_id: str) -> dict:

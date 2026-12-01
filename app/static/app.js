@@ -210,11 +210,19 @@ async function renderCampaign(id) {
   draw();
 }
 
-async function act(path, data, okMsg) {
+async function act(path, data, okMsg, replaces) {
   if (ui.busy) return;
   ui.busy = true; document.body.classList.add("busy");
   try {
     const r = await post(path, { ...(STORAGE === "database" ? { id: current.id } : { snapshot: current.snapshot }), ...data });
+    if (replaces && r.id && r.id !== current.id) {
+      if (STORAGE !== "database") deleteCampaign(current.id);
+      current = { id: r.id, snapshot: r.snapshot, view: r.view };
+      saveCampaign(current.id, r.snapshot, r.view);
+      if (okMsg) toast(okMsg);
+      location.hash = "#/c/" + r.id;
+      return;
+    }
     current.snapshot = r.snapshot; current.view = r.view;
     saveCampaign(current.id, r.snapshot, r.view);
     draw();
@@ -249,8 +257,29 @@ function drawRejected(v) {
   ${v.warnings.length ? `<details class="card section"><summary><b>${v.warnings.length} warning${v.warnings.length === 1 ? "" : "s"}</b> (these alone would not block the upload)</summary><ul>${v.warnings.map(w => `<li>${esc(w.text)}</li>`).join("")}</ul></details>` : ""}
   ${mail ? `<div class="section"><h2>Email sent to ${esc(mail.to)}</h2><p class="muted small">The brand manager is told clearly what's wrong.</p>${emailCard(mail)}</div>` :
            `<div class="callout warn section">No valid manager or uploader email was found, so the problems are shown here only.</div>`}
-  <div class="row section"><a class="btn btn-primary" href="#/new">Upload a corrected file</a><button class="btn btn-ghost" id="del">Remove from list</button></div>`;
-  document.getElementById("del").onclick = async () => { await deleteCampaign(current.id); location.hash = "#/"; };
+  ${partialCard(v)}
+  <div class="row section"><a class="btn btn-primary" href="#/new">Upload a corrected file</a><button class="btn btn-ghost" id="del">Discard this upload</button></div>`;
+  document.getElementById("del").onclick = async () => {
+    if (!confirm("Discard this rejected upload? It will be removed from your campaigns list. Nothing was sent to anyone.")) return;
+    await deleteCampaign(current.id); toast("Upload discarded."); location.hash = "#/";
+  };
+  const go = document.getElementById("proceed");
+  if (go) go.onclick = () => act("/api/campaign/proceed", {}, "Continuing with the complete invitations only.", true);
+}
+
+function partialCard(v) {
+  const p = v.partial;
+  if (!p) return "";
+  if (!p.possible) return `<div class="card section"><h2>Can I continue without the incomplete rows?</h2><p class="muted" style="margin-top:6px">${esc(p.why_not || "Not with this file.")} Please fix the file and upload it again.</p></div>`;
+  const rows = Object.entries(p.skipped);
+  return `<div class="card section" style="border-left:4px solid var(--leaf)">
+    <h2>Or continue with the ${p.clean.length} complete invitation${p.clean.length === 1 ? "" : "s"}</h2>
+    <p style="margin-top:6px">${p.clean.length} of ${p.clean.length + rows.length} invitations have everything they need (<b>${esc(p.clean.join(", "))}</b>). You can go ahead with those now. The ${rows.length} with problems will <b>not be contacted</b>; they'll be listed as <b>Missing data: not contacted</b> and appear in your summary as ESCALATED, so every invitation is still accounted for. You can fix them and run them in a new upload later.</p>
+    <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Will be skipped</th><th>Why</th></tr></thead><tbody>
+    ${rows.map(([inv, why]) => `<tr><td class="num"><b>${esc(inv)}</b></td><td class="small">${why.map(esc).join("<br>")}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="row" style="margin-top:14px"><button class="btn btn-primary" id="proceed">Continue with ${p.clean.length} complete invitation${p.clean.length === 1 ? "" : "s"}</button><span class="muted small">Nothing is sent yet: you'll review them before launching.</span></div>
+  </div>`;
 }
 
 function drawReview(v) {
@@ -260,17 +289,20 @@ function drawReview(v) {
   <div class="row"><h1>${esc(v.title)}</h1></div>
   <p class="muted">${esc(v.filename)} · checked ${esc(fmtDate(v.uploaded_at))}</p>
   ${stepper(2)}
-  <div class="callout good"><b>The roster passed every check.</b> Nothing has been sent yet. Review the creators, the budget and the first email, then launch.</div>
+  ${p.skipped_missing_data && p.skipped_missing_data.length
+    ? `<div class="callout good"><b>${p.will_contact} complete invitation${p.will_contact === 1 ? " is" : "s are"} ready.</b> The ${p.skipped_missing_data.length} with missing data ${p.skipped_missing_data.length === 1 ? "is" : "are"} skipped and won't be contacted. Nothing has been sent yet. Review, then launch.</div>`
+    : `<div class="callout good"><b>The roster passed every check.</b> Nothing has been sent yet. Review the creators, the budget and the first email, then launch.</div>`}
   <div class="grid g5 section">
     ${kpi("Invitations", p.invitations, "rows in this campaign", "var(--leaf)")}
     ${kpi("Will be emailed", p.will_contact, p.skipped_suppressed.length ? `${p.skipped_suppressed.length} skipped: asked not to be emailed` : "everyone on the list", "var(--info)")}
     ${kpi("Budget at standard", inr(p.budget_min), "if every creator accepts the standard fee", "var(--good)")}
     ${kpi("Budget ceiling", inr(p.budget_max), "the most possible: every creator at their approved max", "var(--warn)")}
   </div>
+  ${p.skipped_missing_data && p.skipped_missing_data.length ? `<div class="callout warn section"><b>${p.skipped_missing_data.length} invitation${p.skipped_missing_data.length === 1 ? "" : "s"} skipped because of missing data</b> and won't be contacted: ${esc(p.skipped_missing_data.map(x => x.invite_id).join(", "))}. They'll appear in your summary as ESCALATED.<ul style="margin:8px 0 0">${p.skipped_missing_data.map(x => `<li class="small"><b>${esc(x.invite_id)}</b>: ${esc(x.why.replace("Not contacted because the roster has missing or invalid data: ", ""))}</li>`).join("")}</ul></div>` : ""}
   ${v.warnings.length ? `<details class="card section"><summary><b>${v.warnings.length} warning${v.warnings.length === 1 ? "" : "s"}</b> to look at (they don't block the launch)</summary><ul>${v.warnings.map(w => `<li>${esc(w.text)}</li>`).join("")}</ul></details>` : ""}
   <div class="section-head section"><h2>Creators in this campaign</h2><span class="muted small">Summary and escalations go to: ${esc(p.managers.join(", "))}</span></div>
   <div class="table-wrap"><table><thead><tr><th>Invite</th><th>Creator</th><th>Brief</th><th>Deadline</th><th>Standard fee</th><th>Approved max</th></tr></thead><tbody>
-  ${v.creators.map(c => `<tr><td class="num">${esc(c.invite_id)}</td><td>${esc(c.name)}<span class="sub">${esc(c.email)} · ${esc(c.niche || "")}</span>${c.opted_out ? `<span class="sub" style="color:var(--bad)">Asked not to be emailed: won't be contacted</span>` : ""}</td><td>${esc(c.deliverables)}<span class="sub">${esc(c.campaign)}</span></td><td class="num">${esc(deadline(c.deadline))}</td><td class="num">${inr(c.standard_fee)}</td><td class="num">${inr(c.max_fee)}</td></tr>`).join("")}
+  ${v.creators.filter(c => c.status !== "ESCALATED").map(c => `<tr><td class="num">${esc(c.invite_id)}</td><td>${esc(c.name)}<span class="sub">${esc(c.email)} · ${esc(c.niche || "")}</span>${c.opted_out ? `<span class="sub" style="color:var(--bad)">Asked not to be emailed: won't be contacted</span>` : ""}</td><td>${esc(c.deliverables)}<span class="sub">${esc(c.campaign)}</span></td><td class="num">${esc(deadline(c.deadline))}</td><td class="num">${inr(c.standard_fee)}</td><td class="num">${inr(c.max_fee)}</td></tr>`).join("")}
   </tbody></table></div>
   ${p.first_email ? `<div class="section"><h2>The first email each creator receives</h2><p class="muted small">Shown for ${esc(p.first_email.to)}. Every creator gets the same email with their own fee; the fee always comes from the roster, never from the AI.</p>${emailCard({ to: p.first_email.to, subject: p.first_email.subject, body: p.first_email.body, label: "Invitation" })}</div>` : ""}
   <div class="card section">
@@ -387,7 +419,7 @@ function creatorTable(list) {
     <td class="num">${esc(c.invite_id)}</td>
     <td>${esc(c.name)}<span class="sub">${esc(c.niche || "")} · ${esc(c.deliverables)}</span></td>
     <td>${pill(c.status_label, c.tone)}${c.reason ? `<span class="sub">${esc(c.reason)}</span>` : ""}</td>
-    <td class="num">${inr(c.standard_fee)} / ${inr(c.max_fee)}</td>
+    <td class="num">${c.max_fee ? `${inr(c.standard_fee)} / ${inr(c.max_fee)}` : "–"}</td>
     <td class="num">${c.asked ? inr(c.asked) : "–"}</td>
     <td class="num"><b>${c.final_fee ? inr(c.final_fee) : "–"}</b></td>
     <td class="num">${c.emails_sent}</td>
@@ -414,7 +446,8 @@ function decisionsTab(v, compact) {
     <div class="row"><h3>${esc(d.name)}</h3><span class="muted small">${esc(d.invite_id)}</span><span class="spacer"></span>${pill("Needs your decision", "warn")}</div>
     <p class="small" style="margin-top:6px"><b>Why:</b> ${esc(d.reason)}</p>
     ${d.quote ? `<div class="quote">“${esc(d.quote.trim())}”</div>` : ""}
-    <dl class="kv small"><dt>Standard / max</dt><dd>${inr(d.standard_fee)} / ${inr(d.max_fee)}</dd><dt>They asked</dt><dd>${d.asked ? inr(d.asked) : "–"}</dd></dl>
+    ${d.missing_data ? `<p class="small"><b>What to fix:</b> ${esc((d.detail || "").replace("Not contacted because the roster has missing or invalid data: ", ""))}</p><p class="small muted">Fix the row and include it in a new upload; this creator was never emailed.</p>` :
+    `<dl class="kv small"><dt>Standard / max</dt><dd>${inr(d.standard_fee)} / ${inr(d.max_fee)}</dd><dt>They asked</dt><dd>${d.asked ? inr(d.asked) : "–"}</dd></dl>`}
     <div class="row" style="margin-top:12px"><a href="#" class="btn btn-ghost btn-sm" data-open="${esc(d.invite_id)}">Open conversation</a></div>
     ${d.email ? `<details style="margin-top:10px"><summary class="small"><b>Email sent to you:</b> ${esc(d.email.subject)}</summary>${emailCard({ to: d.email.recipient, subject: d.email.subject, body: d.email.body })}</details>` : ""}
   </div>`).join("")}</div>`;
